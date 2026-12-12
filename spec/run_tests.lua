@@ -217,7 +217,12 @@ UIManager_obj = {
     _window_stack = {},
     show = function(_, w)
         table.insert(shown_widgets, w)
-        table.insert(UIManager_obj._window_stack, { widget = w })
+        -- Ordinary windows cannot cover a modal. Toasts stay above both.
+        local stack = UIManager_obj._window_stack
+        local function layer(widget) return widget.toast and 3 or widget.modal and 2 or 1 end
+        local index = #stack + 1
+        while index > 1 and layer(stack[index - 1].widget) > layer(w) do index = index - 1 end
+        table.insert(stack, index, { widget = w })
         if w.onShow then w:onShow() end
     end,
     close = function(_, w)
@@ -1334,15 +1339,31 @@ UIManager_obj:getNthTopWidget(1):close()
     AIChat.close()
     kr:onKRemoteAskText()
     local entry = top()
+    check(entry._kremote_ai_followup_viewer == UIManager_obj:getNthTopWidget(2), "keyboard question above modal answer")
+    check(entry.text_height or entry.use_available_height, "multiline space for editing questions")
     entry.input = "这个人是谁"
     entry.buttons[1][2].callback()
     check(content():find("这个人是谁") and content():find("当前屏幕"), "text question carries current page")
     AIChat.onDaemonEvent{request_id=requests[#requests].request_id,state="done",content="模拟回答"}
     top():promptFollowupText()
     local next_entry = top()
+    check_eq(next_entry._kremote_ai_followup_viewer, UIManager_obj:getNthTopWidget(2), "follow-up editor stays above answer")
     next_entry.input = "为什么"
     next_entry.buttons[1][2].callback()
     check_eq(requests[#requests].messages[3].content, "模拟回答", "touch follow-up includes prior answer")
+    local viewer = top()
+    viewer:promptFollowupText("可以举个例子吗？")
+    local editing = top()
+    local keyboard = { modal=true, inputbox=editing._input_widget }
+    UIManager_obj:show(keyboard)
+    AIChat.onDaemonEvent{request_id=requests[#requests].request_id,state="streaming",content="仍在回答"}
+    AIChat.onDaemonEvent{request_id=requests[#requests].request_id,state="done",content="回答完毕"}
+    check(top() == keyboard and UIManager_obj:getNthTopWidget(2) == editing
+        and UIManager_obj:getNthTopWidget(3) == viewer, "keyboard and editable draft stay above streamed result")
+    check_eq(editing:getInputText(), "可以举个例子吗？", "answer refresh preserves draft")
+    UIManager_obj:close(keyboard)
+    editing.buttons[1][1].callback()
+    check(top() == viewer and viewer._followup_dlg == nil, "cancel follow-up returns to original answer")
     AIChat.close()
     reader.highlight.selected_text = {text="选中的原文",pos0="a",pos1="b"}
     dialogs.kremote_reading(reader.highlight, 1).callback()

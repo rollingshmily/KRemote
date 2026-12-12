@@ -1605,17 +1605,31 @@ function AIChatViewer:sendFollowup(question, ready)
     return true
 end
 
+-- KOReader stacks ordinary dialogs below the modal answer. The editor must
+-- be modal too, so both it and its keyboard stay above a streaming answer.
+local function questionEditor(options)
+    options.modal = true
+    options.width = math.floor(Theme.screenWidth() * 0.90)
+    if Theme.screenWidth() > Theme.screenHeight() then
+        -- Let KOReader measure the actual keyboard before sizing a short screen.
+        options.use_available_height = true
+    else
+        options.text_height = Theme.dp(108)
+    end
+    return InputDialog:new(options)
+end
+
 function AIChatViewer:promptFollowupText(initial)
     self:closeFollowupDialog()
     local dlg
-    dlg = InputDialog:new{
+    dlg = questionEditor{
         title = #self.turns > 0 and "继续追问" or (trim(self.read_ctx.selected_text) ~= "" and "针对选段提问" or "问 AI"),
         input = initial or "",
         input_hint = #self.turns > 0 and "接着上一条回答问……" or "你想了解什么？",
         buttons = {
             {
                 {
-                    text = "取消",
+                    id = "close", text = "取消",
                     callback = function()
                         if self._followup_dlg == dlg then
                             self._followup_dlg = nil
@@ -1634,9 +1648,7 @@ function AIChatViewer:promptFollowupText(initial)
                             self._followup_dlg = nil
                         end
                         UIManager:close(dlg)
-                        if val ~= "" then
-                            self:sendFollowup(val)
-                        end
+                        self:sendFollowup(val)
                     end,
                 },
             },
@@ -2042,7 +2054,7 @@ local function savedQuestions(ctx)
             local value = trim(editor:getInputText())
             if value ~= "" then save(value) end
         end }
-        editor = InputDialog:new{
+        editor = questionEditor{
             title = "常用问题", input = prompts[index] or "",
             input_hint = "例如，作者用了什么证据支持这个观点？", buttons = {buttons},
         }
