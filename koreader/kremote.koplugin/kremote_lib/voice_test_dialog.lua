@@ -87,10 +87,10 @@ function M.describeRemote(st, running)
             tier = "service_off",
             badge = "服务未开启",
             headline = "○ KRemote 蓝牙服务尚未开启",
-            detail_line = "请先在控制面板右上角点击 [启动服务]，连接遥控器后即可自动鉴别硬件版本。",
+            detail_line = "在主面板点「启动服务」，连接遥控器后可以查看硬件版本。",
             audio_line = "",
-            capability_line = "提示：若尚未连接遥控器，启动服务后也可点击下方 [测云端接口] 先行验证 ASR 密钥。",
-            guide_tip = "开启服务并唤醒遥控器后，在此按遥控器语音键说话即可实测识别准确率。",
+            capability_line = "启动服务后，即使没有遥控器，也可以测试语音识别接口。",
+            guide_tip = "连接后，按住语音键说话，松开就能看到识别结果。",
             hands_free_supported = false,
         }
     end
@@ -100,10 +100,10 @@ function M.describeRemote(st, running)
             tier = "disconnected",
             badge = "未连接遥控器",
             headline = "○ 当前未连接蓝牙遥控器",
-            detail_line = "按一下已配对遥控器的任意键即可秒连；新遥控器请先在「遥控设备」页扫描配对。",
+            detail_line = "按遥控器任意键重连。首次使用，请到「遥控设备」扫描配对。",
             audio_line = "",
-            capability_line = "连接成功后将自动显示：原装/兼容批次、HID 版本、固件号及支持的语音触发方式。",
-            guide_tip = "您也可以现在点击下方 [测云端接口]，先行检查硅基流动 / Whisper 接口与密钥是否正常。",
+            capability_line = "连接后可查看遥控器版本和支持的语音操作。",
+            guide_tip = "也可以点「测云端接口」，检查语音识别服务和密钥。",
             hands_free_supported = false,
         }
     end
@@ -188,31 +188,31 @@ function M.describeRemote(st, running)
 
     local headline, capability_line, guide_tip
     if tier == "original" then
-        headline = "★ 鉴别结论：原装正品 Google G9N9N（全功能推荐版）"
-        capability_line = "✓ 按住说话：支持（支持 >60s 长语音）   ·   ✓ 单点免提：支持"
-        guide_tip = "操作测试：可「按住语音键说话、松手识别」，也可「轻点一下语音键说话、再点一下结束」。"
+        headline = "Google G9N9N · 原装款"
+        capability_line = "支持按住说话（可超过 60 秒）· 支持单点免提"
+        guide_tip = "按住语音键说话，松手结束。也可以轻点开始，再点一次结束。"
     elseif tier == "original_15s" then
-        headline = "● 鉴别结论：原装 Google G9N9N（A3 / FW 26.5 批次）"
-        capability_line = "✓ 按住说话：支持（固件硬上限约 15 秒）   ·   ✓ 单点免提：支持（可录长句）"
-        guide_tip = "操作测试：短句可按住语音键说话；超过 15 秒的长提问建议轻点语音键使用单点免提。"
+        headline = "Google G9N9N · 原装款（A3 / FW 26.5）"
+        capability_line = "按住说话最长约 15 秒 · 支持单点免提"
+        guide_tip = "说长句时，轻点语音键开始录音，再点一次结束。"
     elseif tier == "compat_hold_only" then
         if model_l == "ztka-ir57" then
-            headline = "▲ 鉴别结论：第三方兼容款（泰凌微 ZTKA-IR57 · 8kHz 窄带）"
+            headline = "兼容款 · 泰凌微 ZTKA-IR57（8 kHz 窄带）"
         else
-            headline = "▲ 鉴别结论：第三方兼容/山寨款（珠海杰理 0x011B / hid_mouse）"
+            headline = "兼容款 · 珠海杰理（0x011B / hid_mouse）"
         end
-        capability_line = "✓ 按住说话：支持（指示灯常亮满血工作）   ·   × 单点免提：不支持（已锁定按住说话）"
-        guide_tip = "操作测试：请「一直按住遥控器语音键不松手」，将遥控器置于距嘴 15-25cm 处说一句话，说完松手即显示识别结果。"
+        capability_line = "支持按住说话 · 不支持单点免提"
+        guide_tip = "让遥控器离嘴约 15–25 厘米。按住语音键说话，说完松手。"
     elseif tier == "no_voice" then
-        headline = "× 鉴别结论：无语音兼容款 / 仅按键遥控器"
-        capability_line = "× 语音输入：硬件不支持（无有效麦克风音频流，仅支持翻页与快捷键）"
-        guide_tip = "当前遥控器无法采集语音；若需语音提问与速记，建议更换原装 Google 0x0110 (FW 26.2) 遥控器。"
+        headline = "按键遥控器 · 无语音输入"
+        capability_line = "支持翻页和快捷键，未检测到麦克风音频。"
+        guide_tip = "使用语音提问和速记需要带麦克风的兼容遥控器。"
     else
-        headline = "● 鉴别结论：" .. (badge ~= "" and badge or "标准 ATVV 蓝牙语音遥控器")
+        headline = "遥控器 · " .. (badge ~= "" and badge or "标准 ATVV 蓝牙语音遥控器")
         capability_line = hands_free
-            and "✓ 按住说话：支持   ·   ✓ 单点免提：支持"
-            or "✓ 按住说话：支持   ·   × 单点免提：不支持"
-        guide_tip = "操作测试：请按住遥控器语音键对麦说一句话，说完松手查看下方识别结果。"
+            and "支持按住说话 · 支持单点免提"
+            or "支持按住说话 · 不支持单点免提"
+        guide_tip = "按住语音键说话，松手后在下方查看识别结果。"
     end
 
     return {
@@ -392,7 +392,7 @@ function VoiceTestDialog:onRunAPITest()
         local target_seq = tonumber(res.task_seq) or 0
         self._api_testing = true
         self.live_state = "recognizing"
-        self.live_msg = "正在发送 0.5s 静音包校验云端 ASR 接口与 API Key..."
+        self.live_msg = "正在测试语音识别接口和密钥…"
         self:rebuild()
         self:repaint()
 
@@ -472,15 +472,15 @@ function VoiceTestDialog:buildStatusBannerText(info)
         return "○ " .. msg
     end
     if not info.connected then
-        return "○ 待命：未连接遥控器（可先点下方 [测云端接口] 校验密钥）"
+        return info.tier == "service_off" and "○ 等待启动遥控服务" or "○ 等待遥控器连接"
     end
     if info.tier == "no_voice" then
         return "× 当前遥控器无语音麦克风通道"
     end
     if info.hands_free_supported then
-        return "● 待机就绪：现在按住（或轻点）遥控器语音键说话即可实测"
+        return "● 已就绪 · 按住或轻点语音键开始"
     end
-    return "● 待机就绪：现在请「按住遥控器语音键」说一句话，松手即显示结果"
+    return "● 已就绪 · 按住语音键开始"
 end
 
 function VoiceTestDialog:rebuild()
@@ -536,7 +536,7 @@ function VoiceTestDialog:rebuild()
     local hw_card = FrameContainer:new{
         width = inner,
         bordersize = box_b,
-        color = Theme.color.ink,
+        color = Theme.color.ink_soft,
         radius = Theme.dp(Theme.RADIUS.control),
         background = Theme.color.tint,
         padding_left = box_pad_h,
@@ -550,12 +550,12 @@ function VoiceTestDialog:rebuild()
     -- 区块 2：实时试音状态横幅 + 多轮识别记录框
     local status_str = self:buildStatusBannerText(info)
     local is_active_rec = (self.live_state == "recording" or self.live_state == "recognizing")
-    local status_fg = is_active_rec and Theme.color.paper or Theme.color.ink
-    local status_bg = is_active_rec and Theme.color.ink or Theme.color.paper
+    local status_fg = Theme.color.ink
+    local status_bg = is_active_rec and Theme.color.focus or Theme.color.paper
     local status_box = FrameContainer:new{
         width = inner,
         bordersize = box_b,
-        color = Theme.color.ink,
+        color = Theme.color.ink_soft,
         radius = Theme.dp(Theme.RADIUS.control),
         background = status_bg,
         padding_left = box_pad_h,
@@ -651,7 +651,9 @@ function VoiceTestDialog:rebuild()
         local btn = Widgets.pill_button{
             id = bd.id,
             text = bd.text,
-            style = focused and "solid" or "outline_strong",
+            style = focused and "solid" or "default",
+            solid_border = true,
+            border_color = focused and Theme.color.ink_soft or Theme.color.muted,
             size = 12,
             width = bd.width,
             height = btn_h,
@@ -687,7 +689,7 @@ function VoiceTestDialog:rebuild()
         padding = pad,
         margin = 0,
         bordersize = border,
-        color = Theme.color.ink,
+        color = Theme.color.ink_soft,
         radius = Theme.dp(Theme.RADIUS.modal),
         background = Theme.color.paper,
         body,

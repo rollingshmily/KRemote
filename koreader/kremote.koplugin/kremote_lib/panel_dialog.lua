@@ -8,16 +8,13 @@
 --   5. 底部快捷工具栏（[蓝牙自检] [测语音接口] [测 AI 接口] [全刷清残影]）
 
 local CenterContainer = require("ui/widget/container/centercontainer")
-local ConfirmBox = require("ui/widget/confirmbox")
 local Device = require("device")
 local FrameContainer = require("ui/widget/container/framecontainer")
 local Geom = require("ui/geometry")
 local GestureRange = require("ui/gesturerange")
 local HorizontalGroup = require("ui/widget/horizontalgroup")
 local HorizontalSpan = require("ui/widget/horizontalspan")
-local InfoMessage = require("ui/widget/infomessage")
 local InputContainer = require("ui/widget/container/inputcontainer")
-local InputDialog = require("ui/widget/inputdialog")
 local UIManager = require("ui/uimanager")
 local VerticalGroup = require("ui/widget/verticalgroup")
 local VerticalSpan = require("ui/widget/verticalspan")
@@ -373,7 +370,7 @@ end
 
 function PanelDialog:runAsyncAction(busy_msg, require_wifi, fn)
     if self._busy then
-        UIManager:show(InfoMessage:new{ text = "正在执行上一步操作，请稍候...", timeout = 2 })
+        VoiceInject.showToast("上一步还在进行，请稍候", 2.5, "!")
         return
     end
 
@@ -435,7 +432,7 @@ PanelDialog._statusSignature = statusSignature
 function PanelDialog:startPolledTask(busy_msg, trigger_fn, opts)
     opts = opts or {}
     if self._task then
-        self.feedback_text = "正在执行上一步操作，可点 [取消] 或稍候..."
+        self.feedback_text = "上一步仍在进行，可以取消或稍候"
         self.feedback_ok = nil
         self:rebuildLayout()
         self:refreshScreen("ui", false)
@@ -638,11 +635,12 @@ function PanelDialog:pollStatusOnce()
     end
 end
 
-function PanelDialog:promptInput(title, current, hint, on_save)
+function PanelDialog:promptInput(title, current, hint, on_save, text_type)
     local dlg
-    dlg = InputDialog:new{
+    dlg = ChoiceDialog.editor{
         title = title,
         input = tostring(current or ""),
+        text_type = text_type,
         input_hint = hint or "",
         buttons = {
             {
@@ -785,9 +783,10 @@ function PanelDialog:onDisconnectDevice()
 end
 
 function PanelDialog:onForgetDevice(addr)
-    UIManager:show(ConfirmBox:new{
-        text = "确定清除该遥控器的绑定密钥吗？\n清除后下次需重新按「返回 + 主页」配对。",
-        ok_text = "清除",
+    ChoiceDialog.notice{
+        title = "解除遥控器配对？", cancel_selected = true,
+        text = "下次使用时，需要同时按住遥控器的「返回」和「主页」键重新配对。",
+        ok_text = "解除配对",
         cancel_text = "取消",
         ok_callback = function()
             if self.running then
@@ -806,7 +805,7 @@ function PanelDialog:onForgetDevice(addr)
                 end, "已从本地配置移除遥控器")
             end
         end,
-    })
+    }
 end
 
 function PanelDialog:onCheckBT()
@@ -817,7 +816,7 @@ function PanelDialog:onCheckBT()
         self:refreshScreen("ui", false)
         return
     end
-    self:runAsyncAction("正在检测 PW6 /dev/stpbt 与 HCI Reset...", false, function()
+    self:runAsyncAction("正在检查蓝牙硬件…", false, function()
         local ok, raw, parsed = self.backend:checkBT()
         if ok and parsed and parsed.hci_ok then
             local model = (parsed.probe and parsed.probe.model_name) or "Kindle PW6"
@@ -858,7 +857,7 @@ function PanelDialog:onTestASR()
         return
     end
     local function go()
-        self:startPolledTask("正在发送测试音频校验 ASR 接口与密钥...", function()
+        self:startPolledTask("正在测试语音识别…", function()
             return self.backend:testASR()
         end)
     end
@@ -876,7 +875,7 @@ function PanelDialog:onTestAI()
         return
     end
     local function go()
-        self:startPolledTask("正在测试 KRemote AI 对话接口连通性...", function()
+        self:startPolledTask("正在测试 AI 连接…", function()
             return self.backend:testAI()
         end)
     end
@@ -1099,44 +1098,75 @@ end
 -- 布局构建（Weink 纸白底 + 1-bit 半色调细线 + Hero 卡 + 自适应内容卡）
 -- ---------------------------------------------------------------------------
 function PanelDialog:checkUpdate()
-    if self._updated then
-        UIManager:show(InfoMessage:new{ text = "更新已安装，请重启 KOReader。" })
-        return
+    local function installed()
+        ChoiceDialog.notice{
+            title = "更新已安装", version = self._updated,
+            text = "重启 KOReader 后，新版本就会生效。你的设置已保留。",
+        }
     end
-    local function message(text)
-        UIManager:show(InfoMessage:new{ text = text })
+    if self._updated then return installed() end
+    if self._update_progress or self.closed then return end
+    local function failed(reason, retry)
+        local text = tostring(reason)
+        local detail
+        if text:find("github.token", 1, true) or text:find("GitHub 令牌", 1, true) then
+            text = "未找到可用的正式版。若是私有仓库，请检查下方文件中的只读令牌是否有效。"
+            detail = "settings/kremote/github.token"
+        end
+        ChoiceDialog.notice{
+            title = retry and "无法检查更新" or "更新未完成",
+            version = Backend.VERSION, text = text, detail = detail,
+            cancel_text = "关闭", ok_text = retry and "重新检查" or "知道了",
+            ok_callback = retry and function() self:checkUpdate() end or nil,
+        }
     end
     local function run(mode, release)
+        if self.closed or self._update_progress then return end
         local trap = require("ui/trapper")
+        local checking = mode == "check"
         trap:wrap(function()
-            local title = mode == "check" and "正在检查 KRemote 更新…" or "正在下载并校验更新…"
-            local done, raw = trap:dismissablePopen(self.backend:updateCommand(mode, release), title)
-            if not done or self.closed then return end
-            local ok, info = Backend.safeJsonDecode(raw)
-            if not ok or type(info) ~= "table" then return message("更新工具无法运行，请检查安装包。") end
-            if info.error then return message(info.error) end
-            if mode == "check" then
+            local cmd = self.backend:updateCommand(mode, release)
+            local progress = ChoiceDialog.notice{
+                busy = true, title = checking and "正在检查更新…" or "正在下载并校验更新…",
+            }
+            self._update_progress = progress
+            local ok, done, raw = pcall(trap.dismissablePopen, trap, cmd, progress)
+            self._update_progress = nil
+            local cancelled = progress.closed
+            progress.dismiss_callback = nil
+            progress:close()
+            if cancelled or self.closed then return end
+            if not ok or not done then return failed("无法启动更新工具，请检查插件是否安装完整。", checking) end
+            local valid, info = Backend.safeJsonDecode(raw)
+            if not valid or type(info) ~= "table" then return failed("没有收到有效的更新信息。", checking) end
+            if info.error then return failed(info.error, checking) end
+            if checking then
                 if info.version == Backend.VERSION then
-                    return message("KRemote " .. Backend.VERSION .. " 已是最新正式版。")
+                    return ChoiceDialog.notice{
+                        title = "已是最新版本", version = Backend.VERSION,
+                        text = "你正在使用 KRemote 最新正式版。",
+                    }
                 end
-                if not info.version or not info.digest then return message("版本信息不完整。") end
-                UIManager:show(ConfirmBox:new{
-                    text = "KRemote " .. Backend.VERSION .. " → " .. info.version .. "\n\n"
-                        .. (info.notes or "") .. "\n\n保留个人设置和上一版插件。安装后请重启 KOReader。",
-                    ok_text = "下载并安装",
+                if not info.version or not info.digest then return failed("版本信息不完整。", true) end
+                local notes = trimStr(info.notes):gsub("^%- ", "•  "):gsub("\n%- ", "\n•  ")
+                ChoiceDialog.notice{
+                    title = "发现新版本", version = info.version,
+                    text = notes ~= "" and notes or "KRemote 有新版本可用。",
+                    detail = "保留个人设置和上一版插件。" .. (notes:find("重启", 1, true) and "" or "安装后请重启 KOReader。"),
+                    cancel_text = "稍后再说", ok_text = "下载并安装", cancel_selected = true,
                     ok_callback = function() run("download", info) end,
-                })
+                }
                 return
             end
             -- Only swap directories after a completed, uncancelled download.
             local pipe = io.popen(self.backend:updateCommand("install", release))
-            if not pipe then return message("无法启动安装工具。") end
-            local valid, result = Backend.safeJsonDecode(pipe:read("*a"))
+            if not pipe then return failed("无法启动安装工具。") end
+            local decoded, result = Backend.safeJsonDecode(pipe:read("*a"))
             pipe:close()
-            if not valid or type(result) ~= "table" then return message("未收到安装结果，请检查插件目录。") end
-            if result.error then return message(result.error) end
-            self._updated = true
-            message("已安装 KRemote " .. result.version .. "，请重启 KOReader。")
+            if not decoded or type(result) ~= "table" then return failed("未收到安装结果，请检查插件目录。") end
+            if result.error then return failed(result.error) end
+            self._updated = result.version or release.version
+            installed()
         end)
     end
     local function check() run("check") end
@@ -1221,12 +1251,12 @@ function PanelDialog:buildHeroCard(card_w, _, pad_v)
         line1 = "● 服务运行中 · 等待遥控器唤醒或扫描配对"
     else
         line1 = self:isBTFollowEnabled()
-            and "○ 未开启 · 蓝牙已随服务关闭"
-            or "○ 未开启 · 原生蓝牙待命中"
+            and "○ 遥控服务已停止 · 蓝牙已关闭"
+            or "○ 遥控服务已停止 · 系统蓝牙待命"
     end
 
     local active_ai = AIChat.resolveActiveProvider(cfg)
-    local line2 = string.format("语音: %s · AI: %s (%s)",
+    local line2 = string.format("语音 · %s　 AI · %s（%s）",
         preset.label,
         asString(active_ai.source_label, "AI"),
         asString(active_ai.model, "--"))
@@ -1243,9 +1273,9 @@ function PanelDialog:buildHeroCard(card_w, _, pad_v)
         line3 = string.format("最近识别 (%dms): “%s”", tonumber(st.last_asr_ms) or 0, last_txt)
     elseif #devs > 0 and type(devs[1]) == "table" then
         local first_dev = devs[1]
-        line3 = "已绑定遥控器: " .. asString(first_dev.name, asString(first_dev.address, "G9N9N")) .. " · 按遥控器任意键即可唤醒重连"
+        line3 = "已配对 · " .. asString(first_dev.name, asString(first_dev.address, "G9N9N"))
     else
-        line3 = "提示: 同时按住 G9N9N「返回 + 主页」3 秒指示灯闪烁，再点下方扫描配对"
+        line3 = "同时按住「返回」和「主页」3 秒，等指示灯闪烁"
     end
 
     local btn_w = Theme.dp(Theme.METRICS.hero_btn_w)
@@ -1304,10 +1334,12 @@ function PanelDialog:buildHeroCard(card_w, _, pad_v)
         local last_err = asString(st.last_error)
         if running and last_err ~= "" then
             banner_text = "× " .. last_err
-        elseif running then
-            banner_text = "✓ 控制 API 127.0.0.1:8765 与注入端口 8766 正常运行"
+        elseif running and st.connected then
+            banner_text = "遥控器已就绪，可在「按键映射」中修改操作"
+        elseif #devs > 0 then
+            banner_text = running and "按遥控器任意键重新连接" or "启动服务后，按遥控器任意键重新连接"
         else
-            banner_text = "提示: 遥控器未到货时，也可先点右侧 [蓝牙自检] 验证 PW6 /dev/stpbt"
+            banner_text = running and "指示灯闪烁时，点「扫描配对」" or "首次配对前，请先启动遥控服务"
         end
     elseif self.feedback_ok == true and not banner_text:match("^✓") then
         banner_text = "✓ " .. banner_text
@@ -1860,12 +1892,12 @@ function PanelDialog:buildVoiceCard(card_w, inner_w, card_pad_v, avail_h, compac
             height = Theme.dp(30),
             pad_h = Theme.dp(12),
             callback = function()
-                self:promptInput("输入 ASR API Key", asr.api_key or "", "sk-...", function(val)
+                self:promptInput("语音识别密钥", asr.api_key or "", "填写服务商提供的 API Key", function(val)
                     self:saveConfigField(function(c)
                         c.asr = c.asr or {}
                         c.asr.api_key = val
-                    end, "API Key 已保存")
-                end)
+                    end, "语音识别密钥已保存")
+                end, "password")
             end,
         }
     )
@@ -1883,21 +1915,21 @@ function PanelDialog:buildVoiceCard(card_w, inner_w, card_pad_v, avail_h, compac
             callback = function()
                 if MultiInputDialog and type(MultiInputDialog.new) == "function" then
                     local mdlg
-                    mdlg = MultiInputDialog:new{
+                    mdlg = ChoiceDialog.editor{
                         title = "语音识别参数设置",
                         fields = {
                             {
-                                description = "识别模型名称 (Model)",
+                                description = "识别模型",
                                 text = tostring(asr.model or "FunAudioLLM/SenseVoiceSmall"),
                                 hint = "FunAudioLLM/SenseVoiceSmall",
                             },
                             {
-                                description = "接口地址 (Transcriptions URL)",
+                                description = "语音识别接口",
                                 text = tostring(asr.endpoint or "https://api.siliconflow.cn/v1/audio/transcriptions"),
                                 hint = "https://.../v1/audio/transcriptions",
                             },
                             {
-                                description = "识别语言 (zh / en / auto) 与可选热词提示",
+                                description = "识别语言（zh / en / auto）",
                                 text = tostring(asr.language or "zh"),
                                 hint = "zh",
                             },
@@ -2217,7 +2249,7 @@ function PanelDialog:openAIProfileForm(initial, edit_profile_idx)
         { label = "渠道名称", value = init_name, hint = "例如 DeepSeek" },
         { label = "接口地址", value = init_ep, hint = "https://api.example.com/v1" },
         { label = "模型 ID", value = init_model, hint = "例如 deepseek-chat" },
-        { label = "API Key", value = init_key, hint = "硅基流动可留空共用语音密钥", secret = true },
+        { label = "API Key", value = init_key, hint = "硅基流动可留空，共用语音密钥", secret = true },
     }
     local form
     local options = {}
@@ -2247,33 +2279,21 @@ function PanelDialog:openAIProfileForm(initial, edit_profile_idx)
                     UIManager:close(editor)
                     showForm(i)
                 end
-                editor = InputDialog:new{
+                editor = ChoiceDialog.editor{
                     title = field.label,
                     input = field.value,
                     input_hint = field.hint,
                     text_type = field.secret and "password" or nil,
                     input_face = Theme.face(16),
                     text_height = Theme.dp(44),
-                    width = math.min(Theme.screenWidth() - Theme.dp(48), Theme.dp(420)),
-                    condensed = true,
-                    input_margin = Theme.dp(10),
-                    input_padding = Theme.dp(6),
-                    border_size = Theme.dp(1),
-                    is_movable = false,
+                    width = math.min(Theme.screenWidth() - Theme.dp(48), Theme.dp(460)),
+                    condensed = true, is_movable = false,
                     buttons = {{
-                        { text = "取消", id = "close", font_size = 14, font_bold = false,
+                        { text = "取消", id = "close",
                           callback = function() finishField(false) end },
-                        { text = "确定", font_size = 14, is_enter_default = true, callback = function() finishField(true) end },
+                        { text = "确定", is_enter_default = true, callback = function() finishField(true) end },
                     }},
                 }
-                if editor.dialog_frame and editor.vgroup then
-                    editor.dialog_frame.radius = Theme.dp(Theme.RADIUS.modal)
-                    editor.vgroup[1] = FrameContainer:new{
-                        bordersize = 0, margin = 0, padding = Theme.dp(12),
-                        Widgets.label(field.label, 17, true, Theme.color.ink),
-                    }
-                    editor.vgroup:resetLayout()
-                end
                 ChoiceDialog.showWindow(editor)
                 editor:onShowKeyboard()
             end,
@@ -2281,7 +2301,7 @@ function PanelDialog:openAIProfileForm(initial, edit_profile_idx)
     end
     local function save(make_active)
         if fields[2].value == "" or fields[3].value == "" then
-            UIManager:show(InfoMessage:new{ text = "请填写接口地址和模型 ID", timeout = 2 })
+            VoiceInject.showToast("请填写接口地址和模型 ID", 2.5, "!")
             return
         end
         form:close()
@@ -2341,8 +2361,9 @@ function PanelDialog:onDeleteAIChannel(ch)
     if not ch.profile_index then
         return
     end
-    UIManager:show(ConfirmBox:new{
-        text = string.format("确定删除 AI 渠道「%s (%s)」吗？", ch.name, ch.model),
+    ChoiceDialog.notice{
+        title = "删除 AI 渠道？", cancel_selected = true,
+        text = string.format("将删除「%s」的设置和密钥。此操作无法撤销。\n\n模型 · %s", ch.name, ch.model),
         ok_text = "删除",
         cancel_text = "取消",
         ok_callback = function()
@@ -2373,7 +2394,7 @@ function PanelDialog:onDeleteAIChannel(ch)
                 end
             end, "已删除 AI 渠道: " .. ch.name)
         end,
-    })
+    }
 end
 
 function PanelDialog:buildAIHeader(inner_w, total_channels, total_pages)
@@ -2696,7 +2717,7 @@ function PanelDialog:openKeyActionPicker(entry, cur_action)
             local function goBack() showCategories(extended) end
             if not DispatcherBridge.openPicker(entry.name, current_spec, bind, goBack) then
                 goBack()
-                UIManager:show(InfoMessage:new{ text = "当前无法加载 KOReader 动作库", timeout = 2 })
+                VoiceInject.showToast("无法加载 KOReader 动作库", 2.5, "!")
             end
         end,
     }
@@ -2962,6 +2983,7 @@ end
 
 function PanelDialog:onCloseWidget()
     self.closed = true
+    if self._update_progress then self._update_progress:onDismissChoice() end
     self:stopStatusPoller()
     self:stopAutoConnectWatcher()
     EventServer.setBTStateListener(nil)

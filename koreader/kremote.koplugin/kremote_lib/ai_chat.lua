@@ -14,7 +14,6 @@ local GestureRange = require("ui/gesturerange")
 local HorizontalGroup = require("ui/widget/horizontalgroup")
 local HorizontalSpan = require("ui/widget/horizontalspan")
 local InputContainer = require("ui/widget/container/inputcontainer")
-local InputDialog = require("ui/widget/inputdialog")
 local TextBoxWidget = require("ui/widget/textboxwidget")
 local UIManager = require("ui/uimanager")
 local VerticalGroup = require("ui/widget/verticalgroup")
@@ -364,7 +363,7 @@ body {
     padding: 0;
     font-family: %s;
     line-height: 1.52;
-    color: #000000;
+    color: #333333;
 }
 p {
     margin: 0.42em 0;
@@ -396,8 +395,8 @@ li p {
 blockquote {
     margin: 0.45em 0;
     padding-left: 0.75em;
-    border-left: 3px solid #333333;
-    color: #222222;
+    border-left: 3px solid #aaaaaa;
+    color: #525252;
 }
 pre, code {
     font-size: 0.92em;
@@ -418,7 +417,7 @@ table {
     font-size: 0.92em;
 }
 table td, table th {
-    border: 1px solid #444444;
+    border: 1px solid #aaaaaa;
     padding: 0.22em 0.42em;
 }
 .kr-status {
@@ -438,7 +437,7 @@ table td, table th {
 .kr-err {
     margin: 0.45em 0;
     padding-left: 0.65em;
-    border-left: 3px solid #000000;
+    border-left: 3px solid #888888;
 }
 ]], family, family)
 end
@@ -1033,6 +1032,7 @@ function AIChatViewer:buildScrollBody(inner_w, body_h, html_body, plain_text)
                 self:updateStatus()
                 self:refreshRegion(self._status_bar_box, "ui")
             end
+            Theme.styleScrollBar(widget)
             self._scroll_widget = widget
             return widget
         end
@@ -1056,6 +1056,7 @@ function AIChatViewer:buildScrollBody(inner_w, body_h, html_body, plain_text)
             }
         end)
         if ok_txt and widget then
+            Theme.styleScrollBar(widget)
             self._scroll_widget = widget
             return widget
         end
@@ -1608,7 +1609,7 @@ local function questionEditor(options)
     else
         options.text_height = Theme.dp(108)
     end
-    return InputDialog:new(options)
+    return ChoiceDialog.editor(options)
 end
 
 function AIChatViewer:promptFollowupText(initial)

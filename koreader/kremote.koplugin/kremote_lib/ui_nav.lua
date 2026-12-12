@@ -627,7 +627,7 @@ local function makeTargetDirtyBox(target)
 end
 
 -- Tab 栏透明浅色高亮（C 加速 darkenRect 透明叠加 14% 极浅灰 + 1px 浅灰细边）：
--- 白色背景变高级浅灰，纯黑图标与文字保持 100% 锐利纯黑，绝不遮挡视野，自动贴合所有插件格子尺寸！
+-- 保留下方图标和文字的轮廓。
 local function paintTabHighlight(bb, d)
     if not bb or not d then
         return
@@ -646,7 +646,7 @@ local function paintTabHighlight(bb, d)
     end
 end
 
--- 极细镂空透明双层小圆环（外径 ~24px：1~2px 白外轮廓 + 2px 黑环，环心完全透明）
+-- 极细镂空透明双层小圆环（外径 ~24px：1~2px 白外轮廓 + 2px 炭灰环，环心完全透明）
 local function paintRingPointer(bb, px, py)
     if not bb then
         return
@@ -656,16 +656,15 @@ local function paintRingPointer(bb, px, py)
     local r = getRingRadius()
     local ring_w = math.max(2, math.floor(Theme.dp(1.1) + 0.5))
     local halo_w = math.max(1, math.floor(Theme.dp(0.8) + 0.5))
-    local black = (Blitbuffer and Blitbuffer.COLOR_BLACK) or Theme.color.ink
-    local white = (Blitbuffer and Blitbuffer.COLOR_WHITE) or Theme.color.paper
+    local ink, white = Theme.color.ink, Theme.color.paper
 
     if type(bb.paintCircle) == "function" then
         bb:paintCircle(cx, cy, r + halo_w, white, halo_w)
-        bb:paintCircle(cx, cy, r, black, ring_w)
+        bb:paintCircle(cx, cy, r, ink, ring_w)
     elseif type(bb.paintBorder) == "function" then
         local d = r * 2
         bb:paintBorder(cx - r - halo_w, cy - r - halo_w, d + halo_w * 2, d + halo_w * 2, halo_w, white, r + halo_w)
-        bb:paintBorder(cx - r, cy - r, d, d, ring_w, black, r)
+        bb:paintBorder(cx - r, cy - r, d, d, ring_w, ink, r)
     end
 end
 
@@ -682,15 +681,20 @@ end
 
 local function paintTargetNumbers(bb, host)
     local TextWidget = require("ui/widget/textwidget")
+    local color, pad = Theme.color, Theme.dp(3)
+    local sw, sh = Theme.screenWidth(), Theme.screenHeight()
     for number, item in ipairs(collectTargets(host)) do
         local d = item.dimen
-        bb:paintBorder(d.x, d.y, d.w, d.h, 1, Theme.color.ink)
-        local label = TextWidget:new{ text = tostring(number), face = Theme.face(12), fgcolor = Theme.color.paper }
+        bb:paintBorder(d.x, d.y, d.w, d.h, 1, color.muted)
+        local label = TextWidget:new{ text = tostring(number), face = Theme.face(12), fgcolor = color.ink }
         local size = label:getSize()
-        local x = math.floor(math.min(d.x + 1, Theme.screenWidth() - size.w - 2))
-        local y = math.floor(math.min(d.y + 1, Theme.screenHeight() - size.h))
-        bb:paintRect(x, y, size.w + 2, size.h, Theme.color.ink)
-        label:paintTo(bb, x + 1, y)
+        local w, h = math.max(size.h, size.w + 2 * pad), size.h
+        local x = math.max(0, math.floor(math.min(d.x + 1, sw - w)))
+        local y = math.max(0, math.floor(math.min(d.y + 1, sh - h)))
+        local radius = math.min(pad, math.floor(h / 2))
+        bb:paintRoundedRect(x, y, w, h, color.focus, radius)
+        bb:paintBorder(x, y, w, h, 1, color.ink_soft, radius)
+        label:paintTo(bb, x + math.floor((w - size.w) / 2), y)
         label:free()
     end
 end

@@ -109,7 +109,7 @@ local function can_paint_mono_hair(bb)
         and type(bb.setPixelClamped) == "function"
 end
 
--- Screen-anchored 4x4 Latin-square halftone (25% 1-bit pure black/white dots)
+-- Screen-anchored 4x4 Latin-square halftone (25% charcoal dots on white)
 -- avoids E-Ink gray-level overshoot flashes on partial updates.
 local function paint_mono_dots_rect(bb, x, y, w, h, ink)
     if w <= 0 or h <= 0 then
@@ -335,15 +335,16 @@ function Widgets.pill_button(opts)
     local is_bold = opts.bold
 
     if style == "solid" then
-        fg = fg or Theme.color.paper
-        bg = bg or Theme.color.ink
-        border_col = border_col or Theme.color.ink
+        local text, fill, stroke = Theme.buttonColors(true)
+        fg = fg or text
+        bg = bg or fill
+        border_col = border_col or stroke
         border_w = border_w or math.max(1, Theme.dp(1))
         if is_bold == nil then is_bold = true end
     elseif style == "outline_strong" then
         fg = fg or Theme.color.ink
         bg = bg or Theme.color.paper
-        border_col = border_col or Theme.color.ink
+        border_col = border_col or Theme.color.ink_soft
         border_w = border_w or math.max(2, Theme.dp(1.5))
         if is_bold == nil then is_bold = true end
     else
@@ -383,7 +384,7 @@ function Widgets.pill_button(opts)
     return cell
 end
 
--- 高对比分段胶囊选择器（选中项纯黑底白粗体，外圈使用 Weink 1-bit 细框）
+-- 分段胶囊选择器（浅灰底强调当前项，外圈使用点阵细框）
 function Widgets.capsule_selector(opts)
     opts = opts or {}
     local items = opts.items or {}
@@ -408,7 +409,7 @@ function Widgets.capsule_selector(opts)
             item.label,
             sp,
             is_active,
-            is_active and Theme.color.paper or Theme.color.muted,
+            is_active and Theme.color.ink or Theme.color.ink_soft,
             math.max(8, cur_w - Theme.dp(6))
         )
 
@@ -417,7 +418,7 @@ function Widgets.capsule_selector(opts)
             body = FrameContainer:new{
                 bordersize = 0,
                 radius = math.max(2, math.floor(inner_h / 2)),
-                background = Theme.color.ink,
+                background = Theme.color.focus,
                 padding = 0,
                 margin = 0,
                 CenterContainer:new{
@@ -496,7 +497,7 @@ function Widgets.card(width, inner_widget, opts)
         width = width,
         bordersize = border,
         radius = opts.radius or Theme.dp(Theme.RADIUS.card),
-        color = opts.border_color or (is_hero and Theme.color.ink or Theme.color.hair),
+        color = opts.border_color or (is_hero and Theme.color.ink_soft or Theme.color.hair),
         background = opts.background or Theme.color.paper,
         padding_top = pad_v,
         padding_bottom = pad_v,

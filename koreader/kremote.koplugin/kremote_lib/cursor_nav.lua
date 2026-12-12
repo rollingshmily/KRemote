@@ -6,9 +6,6 @@ local Geom = require("ui/geometry")
 local UIManager = require("ui/uimanager")
 local logger = require("logger")
 
-local ok_bb, Blitbuffer = pcall(require, "ffi/blitbuffer")
-if not ok_bb then Blitbuffer = nil end
-
 local ChoiceDialog = require("kremote_lib/ui_dialog")
 local Theme = require("kremote_lib/ui_theme")
 
@@ -1218,7 +1215,7 @@ local function attachCursorViewOverlay(ui, screen_boxes)
     end
     local bar_w = math.max(3, Theme.dp(3))
     local line_h = math.max(2, Theme.dp(2))
-    local ink = (Blitbuffer and Blitbuffer.COLOR_BLACK) or Theme.color.ink
+    local ink = Theme.color.ink
     ui.view.view_modules.kremote_cursor = {
         paintTo = function(_, bb, ox, oy)
             if not bb or type(bb.paintRect) ~= "function" then

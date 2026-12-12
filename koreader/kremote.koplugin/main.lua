@@ -1,10 +1,8 @@
 -- Copyright (c) 2026 rollingshmily
 -- SPDX-License-Identifier: AGPL-3.0-only
 
-local ConfirmBox = require("ui/widget/confirmbox")
 local DataStorage = require("datastorage")
 local Dispatcher = require("dispatcher")
-local InfoMessage = require("ui/widget/infomessage")
 local LuaSettings = require("luasettings")
 local UIManager = require("ui/uimanager")
 local WidgetContainer = require("ui/widget/container/widgetcontainer")
@@ -214,12 +212,13 @@ function KRemote:onReaderReady()
     if not last or os.time() - last < 86400 or progress <= 0 or progress >= 1 then return end
     UIManager:nextTick(function()
         if not self.ui.document then return end
-        UIManager:show(ConfirmBox:new{
-            text = "隔了一天没读这本书了，要用已读摘录回顾一下前情吗？",
+        ChoiceDialog.notice{
+            title = "回顾前情？", cancel_selected = true,
+            text = "距离上次阅读已超过一天。选择「回顾前情」后，会把已读摘录发给 AI，帮你接上上次读到的地方。",
             ok_text = "回顾前情",
             cancel_text = "继续读",
             ok_callback = function() AIChat.bookRecap() end,
-        })
+        }
     end)
 end
 
@@ -328,8 +327,9 @@ function KRemote:ensureWifiReady(on_ready)
         if on_ready then on_ready() end
         return true
     end
-    UIManager:show(ConfirmBox:new{
-        text = "检测到 Kindle 当前未连接 Wi-Fi。\n\nKRemote 需要通过 Wi-Fi 访问网络，是否现在开启 Wi-Fi？",
+    ChoiceDialog.notice{
+        title = "尚未连接 Wi-Fi", cancel_selected = true,
+        text = "连接 Wi-Fi 后，KRemote 会自动继续。",
         ok_text = "打开 Wi-Fi 并继续",
         cancel_text = "取消",
         ok_callback = function()
@@ -338,10 +338,10 @@ function KRemote:ensureWifiReady(on_ready)
                     if on_ready then on_ready() end
                 end)
             else
-                UIManager:show(InfoMessage:new{ text = "请在系统顶部网络菜单手动开启 Wi-Fi。", timeout = 3 })
+                ChoiceDialog.notice{ title = "请手动连接 Wi-Fi", text = "打开顶部菜单，进入「网络」连接 Wi-Fi 后再试一次。" }
             end
         end,
-    })
+    }
     return false
 end
 
@@ -382,10 +382,10 @@ function KRemote:openPanel(tab)
     end, debug.traceback)
     if not ok then
         logger.warn("KRemote: failed to open panel:", panel_or_err)
-        UIManager:show(InfoMessage:new{
-            text = "KRemote 面板加载异常:\n" .. tostring(panel_or_err):match("[^\n]+"),
-            timeout = 5,
-        })
+        ChoiceDialog.notice{
+            title = "无法打开 KRemote",
+            text = tostring(panel_or_err):match("[^\n]+") or "请重新启动 KOReader 后再试。",
+        }
         return nil
     end
     return panel_or_err
@@ -414,7 +414,7 @@ function KRemote:startService(quiet)
     else
         EventServer.stop()
         if not quiet then
-            UIManager:show(InfoMessage:new{ text = "KRemote 启动失败:\n" .. tostring(out), timeout = 4 })
+            ChoiceDialog.notice{ title = "遥控服务启动失败", text = tostring(out) }
         end
     end
     return ok, out

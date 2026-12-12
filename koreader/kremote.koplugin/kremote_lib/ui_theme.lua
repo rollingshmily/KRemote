@@ -33,14 +33,29 @@ Theme.RADIUS = {
 
 Theme.color = {
     paper = Blitbuffer.COLOR_WHITE,
-    ink = Blitbuffer.COLOR_BLACK,
+    ink = (Blitbuffer.Color8 and Blitbuffer.Color8(0x33)) or Blitbuffer.COLOR_DARK_GRAY,
     ink_soft = (Blitbuffer.Color8 and Blitbuffer.Color8(0x52)) or Blitbuffer.COLOR_DARK_GRAY,
     muted = Blitbuffer.COLOR_DARK_GRAY,
     faint = Blitbuffer.COLOR_GRAY,
     hair = Blitbuffer.COLOR_LIGHT_GRAY,
     tint = (Blitbuffer.Color8 and Blitbuffer.Color8(0xEC)) or Blitbuffer.COLOR_LIGHT_GRAY,
+    pressed = (Blitbuffer.Color8 and Blitbuffer.Color8(0xC2)) or Blitbuffer.COLOR_LIGHT_GRAY,
     focus = (Blitbuffer.Color8 and Blitbuffer.Color8(0xE0)) or Blitbuffer.COLOR_LIGHT_GRAY,
 }
+
+-- Keep the same light fill and dark lettering on native and custom buttons.
+function Theme.buttonColors(selected)
+    local c = Theme.color
+    if selected then return c.ink, c.focus, c.ink_soft end
+    return c.ink_soft, c.paper, c.muted
+end
+
+function Theme.styleScrollBar(widget)
+    local bar = widget and widget.v_scroll_bar
+    if bar then
+        bar.bordercolor, bar.rectcolor = Theme.color.muted, Theme.color.ink_soft
+    end
+end
 
 function Theme.dp(v)
     return Screen:scaleBySize(v)

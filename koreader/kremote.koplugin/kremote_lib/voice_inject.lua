@@ -6,7 +6,6 @@ local FrameContainer = require("ui/widget/container/framecontainer")
 local Geom = require("ui/geometry")
 local HorizontalGroup = require("ui/widget/horizontalgroup")
 local InputContainer = require("ui/widget/container/inputcontainer")
-local InputDialog = require("ui/widget/inputdialog")
 local TopContainer = require("ui/widget/container/topcontainer")
 local UIManager = require("ui/uimanager")
 local VerticalGroup = require("ui/widget/verticalgroup")
@@ -385,7 +384,7 @@ end
 
 function M.openQuickNoteDialog(initial_text)
     local dlg
-    dlg = InputDialog:new{
+    dlg = ChoiceDialog.editor{
         title = "随手记",
         input = initial_text or "",
         input_hint = "写下你的想法，也可以按语音键输入",

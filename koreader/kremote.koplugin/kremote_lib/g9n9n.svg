@@ -4,9 +4,9 @@
     <rect x="97" y="58" width="6" height="25" rx="3"/>
     <rect x="97" y="85" width="6" height="25" rx="3"/>
   </g>
-  <rect x="0.8" y="0.8" width="98.4" height="316.4" rx="49.2" fill="#eee" stroke="#262626" stroke-width="1.6"/>
+  <rect x="0.8" y="0.8" width="98.4" height="316.4" rx="49.2" fill="#eee" stroke="#525252" stroke-width="1.6"/>
   <rect x="13" y="227" width="74" height="26" rx="13" fill="#d5d5d5"/>
-  <rect x="47.5" y="239" width="5" height="2" rx="1" fill="#222"/>
+  <rect x="47.5" y="239" width="5" height="2" rx="1" fill="#555"/>
 
   <!-- Narrow lower rims distinguish raised keycaps from the shell on e-ink. -->
   <g fill="#aaa">
@@ -24,7 +24,7 @@
     <circle cx="50" cy="51" r="44"/>
     <circle cx="50" cy="51" r="16.5" fill="#eee"/>
     <circle cx="26" cy="118" r="16.5"/>
-    <circle cx="74" cy="118" r="16.5" stroke="#161616" fill="#161616"/>
+    <circle cx="74" cy="118" r="16.5" stroke="#444" fill="#444"/>
     <circle cx="26" cy="159" r="16.5"/>
     <circle cx="74" cy="159" r="16.5"/>
     <circle cx="26" cy="200" r="16.5"/>
@@ -37,20 +37,20 @@
   <path d="M46 23 L50 19 54 23 M46 79 L50 83 54 79 M22 47 L18 51 22 55 M78 47 L82 51 78 55"
         fill="none" stroke="#444" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
   <path d="M31.5 118 H20.5 M25 113.5 L20.5 118 25 122.5"
-        fill="none" stroke="#111" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"/>
+        fill="none" stroke="#333" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"/>
   <g fill="#fff">
     <circle cx="69.6" cy="116.3" r="3.9"/>
     <circle cx="76.5" cy="116.7" r="2.1"/>
     <circle cx="76.5" cy="122.6" r="2.5"/>
     <circle cx="81" cy="115.2" r="1.2"/>
   </g>
-  <path fill="#111" d="M21 158 L26 153.5 31 158 V164 H27.4 V160 H24.6 V164 H21 Z"/>
-  <path fill="#111" d="M66.8 156.7 H69.6 L73.4 153.2 V164.8 L69.6 161.3 H66.8 Z"/>
+  <path fill="#333" d="M21 158 L26 153.5 31 158 V164 H27.4 V160 H24.6 V164 H21 Z"/>
+  <path fill="#333" d="M66.8 156.7 H69.6 L73.4 153.2 V164.8 L69.6 161.3 H66.8 Z"/>
   <path d="M76.3 156.7 L80.9 161.3 M80.9 156.7 L76.3 161.3"
-        fill="none" stroke="#111" stroke-width="1.7" stroke-linecap="round"/>
+        fill="none" stroke="#333" stroke-width="1.7" stroke-linecap="round"/>
 
   <!-- Outlined lettering keeps both service keys independent of installed fonts. -->
-  <g transform="translate(14.25 196.5) scale(.35 .37)" fill="#111">
+  <g transform="translate(14.25 196.5) scale(.35 .37)" fill="#333">
     <path d="M0 0 H3.7 L5.6 8 7.5 0 H11 L7.3 11.6 V19 H3.8 V11.6 Z"/>
     <path d="M14.4 4.5 Q19 4.5 19 10 V14 Q19 19.4 14.4 19.4 Q9.8 19.4 9.8 14 V10 Q9.8 4.5 14.4 4.5 Z"/>
     <rect x="13.2" y="7.1" width="2.4" height="9.7" rx="1.2" fill="#fff"/>
@@ -62,13 +62,13 @@
     <path d="M67.2 12.9 H61.7 V14 Q61.7 19 64.1 15 L67.2 15 Q67 19.4 62.9 19.4 Q58.4 19.4 58.4 14 V10 Q58.4 4.5 63 4.5 Q67.2 4.5 67.2 10 Z"/>
     <path fill="#fff" d="M61.7 10.6 Q61.6 7 62.9 7 Q64.2 7 64.1 10.6 Z"/>
   </g>
-  <g transform="translate(62.25 196.9) scale(.35 .37)" fill="#111">
+  <g transform="translate(62.25 196.9) scale(.35 .37)" fill="#333">
     <path d="M0 17 V0 H3 L7 9 V0 H10 V16 H7 L3 7 V16.6 Z M12 0 H20 V3 H15 V6 H19 V9 H15 V12.6 H20 V15.5 L12 16 Z
              M21.5 0 H31 V3 H27.8 V15.3 H24.6 V3 H21.5 Z M32.5 0 H40.5 V3 H35.7 V6.5 H39.8 V9.5 H35.7 V15.3 H32.5 Z
              M42 0 H45.2 V12.6 L50 12.9 V16 L42 15.5 Z M51.5 0 H54.7 V16.3 L51.5 16 Z
              M56 0 H59.5 L61.6 5 63.6 0 H67 L63.4 8 67.4 17.5 63.7 17 61.5 11 59.4 16.7 56 16.4 59.8 8 Z"/>
   </g>
-  <g fill="none" stroke="#111" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">
+  <g fill="none" stroke="#333" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">
     <path d="M26 235.3 V239.6 M23.2 237 A4.2 4.2 0 1 0 28.8 237"/>
     <path d="M70.2 237.5 V236 H78.8 V244 H70.2 V242.5 M68.9 240 H75.3 M73.5 238.2 L75.3 240 73.5 241.8"/>
   </g>

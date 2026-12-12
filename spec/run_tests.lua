@@ -192,6 +192,7 @@ local VerticalSpan = BaseWidget:extend{
 local LineWidget = BaseWidget:extend()
 
 local TextWidget = BaseWidget:extend{
+    free = function() end,
     getSize = function(self)
         local sz = (self.face and self.face.size) or 14
         local chars = math.max(1, math.floor(#(self.text or "") * 0.65))
@@ -546,6 +547,9 @@ for _, sc in ipairs(screens) do
         end
         check(cells["tab:voice"] ~= nil and cells["tab:voice"]._painted, "tab:voice tap_cell painted")
         check(cells["tab:ai"] ~= nil and cells["tab:ai"]._painted, "tab:ai tap_cell painted")
+        local selected = cells["tab:" .. tab][1]
+        check(selected.background == 0xE0 and selected[1][1].fgcolor == 0x33,
+            "active tab uses a light fill and dark text")
     end
 end
 
@@ -601,6 +605,10 @@ do
             end
         end
     end
+    collectTapCells(panel).edit_api_key:onTapKRemoteCell()
+    local key = UIManager_obj:getNthTopWidget(1)
+    check(key.text_type == "password" and key.text_height, "speech key is hidden and leaves room for the visibility toggle")
+    key.buttons[1][1].callback()
     local form = editASR()
     check(form and #form.fields == 3, "all ASR fields fit above the keyboard")
     form.buttons[1][1].callback()
@@ -816,6 +824,82 @@ check_eq(stop_calls, 1, "onExit stops daemon when stop_on_exit=true")
 -- 3. 回归验证：真机 rapidjson.null (userdata) 绝不能导致 buildHeroCard / 任意 Tab 闪退
 -- ---------------------------------------------------------------------------
 local Backend = require("kremote_lib/backend")
+-- Update notices share a modal layer and must release Trapper on cancellation.
+;(function()
+    local saved_trap = package.loaded["ui/trapper"]
+    local function top() return UIManager_obj:getNthTopWidget(1) end
+    local mode, cancel, events = nil, false, {}
+    local backend = setmetatable({
+        updateCommand = function(_, action)
+            events[#events+1] = action
+            return action
+        end,
+    }, {__index = mock_backend})
+    local test_panel = PanelDialog:new{backend = backend}
+    UIManager_obj:show(test_panel)
+    package.loaded["ui/trapper"] = {
+        wrap = function(_, fn) fn() end,
+        dismissablePopen = function(_, action, progress)
+            check(top() == progress and progress.modal and progress.busy, "custom progress above panel")
+            check_eq(action, mode, "expected update phase")
+            progress:paintTo(mock_bb, 0, 0)
+            local card = progress._card.dimen
+            check(card.x > 0 and card.y > 0 and card.y + card.h < mock_screen_h, "progress centered within screen")
+            if cancel then
+                local dismissed = 0
+                progress.dismiss_callback = function() dismissed = dismissed + 1 end
+                collectTapCells(progress).notice_cancel:onTapKRemoteCell()
+                progress:onDismissChoice()
+                check_eq(dismissed, 1, "cancellation releases Trapper exactly once")
+                return false
+            end
+            return true, "result"
+        end,
+    }
+    mode, cancel = "check", true
+    test_panel:checkUpdate()
+    check(top() == test_panel and not test_panel._update_progress, "cancel removes progress without an error dialog")
+    cancel = false
+    mock_next_json_val = {error="请检查 settings/kremote/github.token 的读取权限。"}
+    test_panel:checkUpdate()
+    local err = top()
+    check(err.title == "无法检查更新" and err.detail == "settings/kremote/github.token", "token path separate from explanation")
+    local function checkFocus(selected, other)
+        local controls = collectTapCells(err)
+        local frame = controls[selected][1]
+        check(frame.background == 0xE0 and frame[1][1].fgcolor == 0x33, "notice focus stays light with dark lettering")
+        check(controls[other][1].background == 0xFF, "inactive notice action stays white")
+    end
+    checkFocus("notice_ok", "notice_cancel")
+    err:onRemoteKey("left", "click")
+    checkFocus("notice_cancel", "notice_ok")
+    check_eq(UIManager_obj:getNthTopWidget(2),test_panel,"error replaces progress")
+    mock_next_json_val = {version=Backend.VERSION}
+    collectTapCells(err).notice_ok:onTapKRemoteCell()
+    check(err.closed and top().title == "已是最新版本", "retry from error to current version")
+    top():onRemoteKey("back", "click")
+    mock_next_json_val = {version="v99.1.0", digest="mock", notes="- 测试更新"}
+    test_panel:checkUpdate()
+    check(top().cancel_selected and top().text:find("测试更新"), "new version asks before download")
+    top():onRemoteKey("ok","click")
+    check(top()==test_panel and events[#events]=="check", "default remote choice leaves release untouched")
+    test_panel:checkUpdate()
+    mode, cancel = "download", true
+    top():onRemoteKey("right","click")
+    top():onRemoteKey("ok","click")
+    check(top()==test_panel and events[#events]=="download" and not test_panel._updated, "cancel download skips installation")
+    mock_next_json_val = nil
+    test_panel:onForgetDevice("mock")
+    top():onRemoteKey("ok","click")
+    check(top()==test_panel, "remote OK defaults to retaining a pairing")
+    test_panel:onDeleteAIChannel{profile_index=1,name="测试",model="model"}
+    top():paintTo(mock_bb,0,0)
+    top():onTapClose(nil,{pos={x=0,y=0}})
+    check(top()==test_panel, "dismiss deletion without saving changes")
+    test_panel:onClose()
+    package.loaded["ui/trapper"] = saved_trap
+end)()
+
 mock_next_json_val = {
     devices = mock_json_null,
     paired_devices = mock_json_null,
@@ -1296,6 +1380,8 @@ check_eq(done_render.font_size, waiting_render.font_size,
     "completed phase keeps exact same pixel font size as waiting & streaming phases")
 check(done_render.css:find("h1, h2", 1, true) ~= nil and done_render.css:find("1.10em", 1, true) ~= nil,
     "unified CSS caps heading sizes harmoniously")
+check(done_render.css:find("color: #333333;", 1, true) and not done_render.css:find("#000", 1, true),
+    "AI Markdown uses charcoal text and gray rules")
 check(#html_renders >= n_renders_before + 3, "all three phases rendered through unified HTML pipeline")
 
 -- Verify [A+] / [A-] persistent font size adjustment & [< >] multi-turn switcher
@@ -2304,7 +2390,7 @@ check_eq(d_last.w, fm_host, "ring repaint targets host widget directly (no full-
 check_eq(d_last.m, "ui", "ring repaint uses 'ui' grayscale mode (NEVER 1-bit 'fast' square patch on book covers)")
 check(d_last.r ~= nil and d_last.r.w <= 48 and d_last.r.h <= 48, "ring dirty region is tight ~32px box")
 
--- 验证极细双层透明小圆环绘制（1~2px 白外轮廓 + 2px 细黑环，无内白填充圈）
+-- 验证极细双层透明小圆环绘制（1~2px 白外轮廓 + 2px 炭灰环，无内白填充圈）
 local painted_circles = {}
 local ring_bb = {
     paintCircle = function(_, cx, cy, r, c, w)
@@ -2312,7 +2398,9 @@ local ring_bb = {
     end,
 }
 fm_host:paintTo(ring_bb, 0, 0)
-check_eq(#painted_circles, 2, "slim hollow ring paints exactly 2 thin circles (white outer + thin black ring)")
+check_eq(#painted_circles, 2, "slim hollow ring paints exactly 2 thin circles (white outer + thin charcoal ring)")
+check_eq(painted_circles[1].c, 0xFF, "white halo remains visible on dark covers")
+check_eq(painted_circles[2].c, 0x33, "ring shares the charcoal foreground")
 check(painted_circles[2].r <= 14, "slim ring radius stays compact (<= 14px)")
 check(painted_circles[2].w <= 3, "slim ring stroke stays crisp & thin (<= 3px)")
 check_eq(painted_circles[2].cx, 190, "ring center X matches book 1 cover center")
@@ -2346,6 +2434,20 @@ check(UINav.handleRemoteKey(fm_host, "right", "click") == true, "FM Right moves 
 check_eq(UINav._getPointerState().target.tz_id, "navbar_pos_2", "ring stepped cleanly onto navbar_pos_2")
 check(UINav.handleRemoteKey(fm_host, "ok", "click") == true, "FM OK activates navbar_pos_2 TouchZone")
 check_eq(table.concat(nav_tab_clicks, ","), "tab2", "navbar_pos_2 handler fired once and skipped footer_tap")
+
+do
+    local fills, borders = {}, {}
+    UINav.setShowTargetNumbers(true)
+    check(UINav.handleRemoteKey(fm_host, "down", "click"), "target number overlay enabled")
+    fm_host:paintTo({
+        paintCircle = function() end,
+        paintRoundedRect = function(_, x, y, w, h, c) fills[#fills+1] = c end,
+        paintBorder = function(_, x, y, w, h, bw, c) borders[c] = true end,
+    }, 0, 0)
+    check(#fills >= 2 and fills[1] == 0xE0 and fills[2] == 0xE0, "target numbers sit on light gray")
+    check(borders[0x52] and not borders[0], "target outlines avoid pure black")
+    UINav.setShowTargetNumbers(false)
+end
 
 -- C. SimpleUI 主页实机同款布局：正在阅读(全宽大横卡) + 阅读统计 + 4列最近阅读(局部书架翻页) + 未挂载幽灵 title_bar
 local shelf_swipes = {}
@@ -4289,6 +4391,12 @@ end)()
 -- ---------------------------------------------------------------------------
 ;(function()
     local Theme = require("kremote_lib/ui_theme")
+    local scroll = { v_scroll_bar = {} }
+    Theme.styleScrollBar(scroll)
+    check_eq(scroll.v_scroll_bar.rectcolor, 0x52, "scroll thumb matches secondary ink")
+    check_eq(scroll.v_scroll_bar.bordercolor, Theme.color.muted, "scroll track remains lighter")
+    check(Theme.color.pressed < Theme.color.focus and Theme.color.pressed > Theme.color.muted,
+        "pressed surface remains light while distinguishable from focus")
     local VoiceTestDialog = require("kremote_lib/voice_test_dialog")
 
     -- 1. 硬件版本分级鉴别（原装 26.2 / 原装 26.5 / 杰理 0x011B / 泰凌微 ZTKA-IR57 / GY3LE 无语音）
@@ -4299,7 +4407,7 @@ end)()
     }, true)
     check_eq(d_orig.tier, "original", "0x0110 A0/26.2 classified as genuine original")
     check_eq(d_orig.hands_free_supported, true, "genuine 0x0110 supports hands-free")
-    check(d_orig.headline:find("原装正品", 1, true) ~= nil, "genuine 0x0110 headline")
+    check_eq(d_orig.headline, "Google G9N9N · 原装款", "genuine 0x0110 headline")
 
     local d_a3 = VoiceTestDialog.describeRemote({
         connected = true, hid_version = "0x0110", device_model = "A3", firmware_rev = "26.5", voice_ready = true,

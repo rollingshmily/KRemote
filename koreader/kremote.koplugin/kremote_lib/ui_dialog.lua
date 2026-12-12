@@ -38,16 +38,160 @@ function M.showWindow(widget)
     UIManager:show(widget)
 end
 
--- A remote shortcut can start over an existing modal. TextViewer's own
--- search input is always non-modal. Adapt only these instances, keeping
--- KOReader's matching, scrolling and next-match handling.
-local function findInModal(viewer)
+-- Retain KOReader's input fields, focus chain, IME and original button hit
+-- boxes. Reapply the same styling when a keyboard layout change rebuilds them.
+local function styleInput(field)
+    -- InputText recreates its frame as text changes. Preserve the combined
+    -- padding and stroke so cursor hit-testing and keyboard sizing stay exact.
+    local function roundFrame()
+        local rect = field._frame_textwidget
+        if not rect then return end
+        local border = math.max(1, Theme.dp(1))
+        Theme.styleScrollBar(field.text_widget)
+        rect.radius, rect.bordersize = Theme.dp(6), border
+        rect.color = field.focused and Theme.color.ink_soft or Theme.color.muted
+        rect.padding = field.padding + field.bordersize - border
+    end
+    roundFrame()
+    for _, name in ipairs({ "initTextBox", "focus" }) do
+        local update = field[name]
+        if update then
+            field[name] = function(self, ...)
+                update(self, ...)
+                roundFrame()
+            end
+        end
+    end
+end
+
+-- Keep KOReader's tap timing and flash_ui preference. Only these button
+-- instances change fill instead of inverting the entire button rectangle.
+local function styleFeedback(button, surface)
+    local color = Theme.color
+    local normal, stroke = surface.background, surface.color
+    local focused = button.frame.invert
+    button.frame.invert = false
+    local function fill(pressed)
+        surface.background = pressed and color.pressed or (focused and color.focus or normal)
+        surface.color = focused and color.ink or stroke
+    end
+    fill(false)
+    function button:onFocus()
+        if self.no_focus then return end
+        focused = true
+        fill(false)
+        return true
+    end
+    function button:onUnfocus()
+        focused = false
+        fill(false)
+        return true
+    end
+    local function repaint(pressed, translucent)
+        local d = button.frame.dimen
+        fill(pressed)
+        UIManager:widgetRepaint(button.frame, d.x, d.y)
+        UIManager:setDirty(translucent and button.show_parent or nil, "ui", d)
+    end
+    function button:_doFeedbackHighlight() repaint(true) end
+    function button:_undoFeedbackHighlight(translucent) repaint(false, translucent) end
+end
+
+local function styleEditor(editor)
+    local dp, color = Theme.dp, Theme.color
+    local frame = editor.dialog_frame
+    local group = frame and frame[1]
+    if not group or not group.resetLayout then return end
+    frame.radius = dp(Theme.RADIUS.modal)
+    frame.color = color.ink_soft
+    if group[1] == editor.title_bar then
+        local label = Widgets.label(editor.title, 17, true, color.ink, editor.width - dp(32))
+        local inset = math.max(0, math.floor((editor.title_bar:getSize().h - label:getSize().h)/2))
+        group[1] = FrameContainer:new{
+            padding = inset, padding_left = dp(16), padding_right = dp(16),
+            margin = 0, bordersize = 0, label,
+        }
+        group:resetLayout()
+    end
+    local toggle = editor._password_toggle_widget
+    if toggle and toggle.initCheckButton then
+        toggle.text = "显示密钥"
+        toggle.face, toggle.checkmark_face = Theme.face(13), Theme.face(14)
+        toggle:initCheckButton(toggle.checked)
+    end
+    if not editor.input_fields then styleInput(editor._input_widget) end
+    for i, field in ipairs(editor.input_fields or {}) do
+        local description = editor.fields[i].description
+        local box = group[2*i]
+        if box and box[1] and box[1][1] and box[1][1].text == description then
+            box[1] = TextBoxWidget:new{
+                text = description, face = Theme.face(13), fgcolor = color.ink_soft,
+                width = math.floor(editor.width * 0.9), alignment = "left", justified = false,
+            }
+            box.dimen.h = box[1]:getSize().h + dp(12)
+            group:resetLayout()
+        end
+        styleInput(field)
+    end
+    local table_widget = editor.button_table
+    local row = table_widget and table_widget.buttons_layout and table_widget.buttons_layout[1]
+    if not row then return end
+    local separator = table_widget.container and table_widget.container[1]
+    if separator then separator.background = color.paper end
+    for i, button in ipairs(row) do
+        local f, label = button.frame, button.label_container
+        if f and label and label.dimen and button.label_widget then
+            local fg, bg, stroke = Theme.buttonColors(i == #row)
+            local pad, border = dp(4), math.max(1, dp(1))
+            f.padding_left, f.padding_right, f.padding_top, f.padding_bottom = pad, pad, pad, pad
+            button.label_widget.fgcolor = fg
+            local inset = (pad + border) * 2
+            label.dimen.w, label.dimen.h = button.dimen.w - inset, button.dimen.h - inset
+            f[1] = FrameContainer:new{
+                padding = 0, margin = 0, bordersize = border,
+                radius = math.floor(button.dimen.h / 2) - pad,
+                background = bg, color = stroke, label,
+            }
+            styleFeedback(button, f[1])
+        end
+    end
+end
+
+local InputDialog = require("ui/widget/inputdialog")
+
+function M.editor(opts)
+    local class = opts.fields and require("ui/widget/multiinputdialog") or InputDialog
+    opts.border_size = math.max(2, Theme.dp(1.5))
+    opts.button_padding = Theme.dp(10)
+    opts.input_face = opts.input_face or Theme.face(16)
+    -- KOReader adds the password toggle after measuring available text
+    -- height. Reserve room for it even when a long key wraps in landscape.
+    if opts.text_type == "password" then opts.text_height = Theme.dp(44) end
+    if not opts.fields then
+        opts.input_padding = Theme.dp(8)
+        opts.input_margin = Theme.dp(opts.condensed and 14 or 6)
+    end
+    local row = opts.buttons[1]
+    for i, button in ipairs(row) do
+        button.font_size, button.font_bold = #row > 3 and 13 or 14, i == #row
+        button.height, button.no_vertical_sep = Theme.dp(29), true
+    end
+    opts.init = function(self, reinit)
+        class.init(self, reinit)
+        styleEditor(self)
+    end
+    return class:new(opts)
+end
+
+-- Keep the search field above nested viewers. KOReader still handles
+-- matching, scrolling, case sensitivity and subsequent matches.
+local function findInViewer(viewer)
     local editor
     local function search(next_match)
         viewer._find_next = next_match
         viewer:findCallback(editor)
     end
-    editor = require("ui/widget/inputdialog"):new{
+    editor = M.editor{
         title = "查找文字", input = viewer.search_value or "", modal = true,
         buttons = {{
             { text = "取消", id = "close", callback = function() UIManager:close(editor) end },
@@ -58,6 +202,7 @@ local function findInModal(viewer)
     if viewer.is_txt then
         editor:addWidget(require("ui/widget/checkbutton"):new{
             text = "区分大小写", parent = editor, checked = viewer.case_sensitive,
+            face = Theme.face(13), checkmark_face = Theme.face(14),
             callback = function() viewer.case_sensitive = not viewer.case_sensitive end,
         })
     end
@@ -66,9 +211,28 @@ local function findInModal(viewer)
 end
 
 function M.showText(options)
+    options.fgcolor = Theme.color.ink
+    options.title_face = Theme.face(17)
+    options.text_padding = Theme.dp(12)
+    options.button_padding = Theme.dp(10)
     local viewer = require("ui/widget/textviewer"):new(options)
+    Theme.styleScrollBar(viewer.scroll_widget)
+    if viewer.frame then
+        viewer.frame.radius = Theme.dp(Theme.RADIUS.modal)
+        viewer.frame.color = Theme.color.ink_soft
+    end
+    local title = viewer.titlebar and viewer.titlebar.title_widget
+    if title then title.fgcolor = Theme.color.ink end
+    for _, row in ipairs(viewer.button_table and viewer.button_table.buttons_layout or {}) do
+        for _, button in ipairs(row) do
+            if button.text and button.frame and button.label_widget then
+                if button.enabled then button.label_widget.fgcolor = Theme.color.ink end
+                styleFeedback(button, button.frame)
+            end
+        end
+    end
+    if viewer.findCallback then viewer.findDialog = findInViewer end
     M.showWindow(viewer)
-    if viewer.modal and viewer.findCallback then viewer.findDialog = findInModal end
 end
 
 local function rectOutside(pos, rect)
@@ -91,7 +255,7 @@ local function unionRect(a, b, fallback)
     return fallback
 end
 
-local function wrappedText(value, size, bold, color, width)
+local function wrappedText(value, size, bold, color, width, background)
     if TextBoxWidget then
         return TextBoxWidget:new{
             text = value or "",
@@ -100,7 +264,7 @@ local function wrappedText(value, size, bold, color, width)
             width = width,
             alignment = "left",
             fgcolor = color or Theme.color.ink,
-            bgcolor = Theme.color.paper,
+            bgcolor = background or Theme.color.paper,
         }
     end
     return Widgets.label(value, size, bold, color, width)
@@ -109,9 +273,9 @@ end
 local function rowButton(width, label_text, active, focused, callback)
     local height = Theme.dp(42)
     local border = (focused or active) and math.max(2, Theme.dp(1.5)) or math.max(1, Theme.dp(1))
-    local fill = focused and Theme.color.ink or (active and Theme.color.tint or Theme.color.paper)
-    local fg = focused and Theme.color.paper or Theme.color.ink
-    local border_col = (focused or active) and Theme.color.ink or Theme.color.hair
+    local fill = focused and Theme.color.focus or (active and Theme.color.tint or Theme.color.paper)
+    local fg = Theme.color.ink
+    local border_col = (focused or active) and Theme.color.ink_soft or Theme.color.hair
     local prefix = active and "◉  " or (focused and "▸  " or "○  ")
     local lbl = Widgets.label(prefix .. tostring(label_text or ""), 14, (active or focused) == true, fg,
         math.max(24, width - Theme.dp(24)))
@@ -307,7 +471,7 @@ function ChoiceDialog:rebuild()
         padding = math.max(0, pad - border),
         margin = 0,
         bordersize = border,
-        color = Theme.color.ink,
+        color = Theme.color.ink_soft,
         radius = Theme.dp(Theme.RADIUS.modal),
         background = Theme.color.paper,
         body,
@@ -472,6 +636,145 @@ function ChoiceDialog:close()
     end
 end
 
+-- Share dismissal, screen refresh and gesture handling with the choice sheet.
+-- A pending notice also implements Trapper's dismiss_callback contract.
+local Notice = ChoiceDialog:extend{}
+
+function Notice:onDismissChoice()
+    if self.closed then return true end
+    local dismiss = self.dismiss_callback
+    self.dismiss_callback = nil
+    self:close()
+    if dismiss then dismiss() end
+    return true
+end
+
+function Notice:accept()
+    if self.closed then return end
+    if self.busy then return self:onDismissChoice() end
+    self:close()
+    if self.ok_callback then self.ok_callback() end
+end
+
+function Notice:buttons()
+    local dual = self.ok_callback ~= nil
+    local gap = Theme.dp(10)
+    local width = dual and math.floor((self.inner - gap) / 2) or self.inner
+    local function button(id, text, selected, callback)
+        local fg, bg, stroke = Theme.buttonColors(selected)
+        return Widgets.pill_button{
+            id = id, text = text, size = 14, width = width, height = Theme.dp(39),
+            color = fg, background = bg, border_color = stroke,
+            bold = selected, solid_border = true, callback = callback,
+        }
+    end
+    local ok = button("notice_ok", self.ok_text or "知道了", not self.cancel_selected,
+        function() self:accept() end)
+    if not dual then return ok end
+    local cancel = button("notice_cancel", self.cancel_text or "取消", self.cancel_selected,
+        function() self:onDismissChoice() end)
+    return HorizontalGroup:new{align = "center", cancel, HorizontalSpan:new{width = gap}, ok}
+end
+
+function Notice:onRemoteKey(btn, gesture)
+    if self.closed then return false end
+    if btn == "back" or (btn == "ok" and gesture == "click" and self.cancel_selected) then
+        return self:onDismissChoice()
+    elseif btn == "ok" and gesture == "click" then
+        self:accept()
+    elseif (btn == "left" or btn == "right") and self.ok_callback then
+        self.cancel_selected = btn == "left"
+        self._actions[1] = self:buttons()
+        self:repaintCard()
+    elseif self._scroll and (btn == "up" or btn == "down") then
+        self._scroll:scrollText(btn == "up" and -1 or 1)
+    end
+    return true
+end
+
+function Notice:onSwipe()
+    return true -- ScrollTextWidget handles swipes inside the body.
+end
+
+function Notice:rebuild()
+    local dp, color = Theme.dp, Theme.color
+    local sw, sh = Theme.screenWidth(), Theme.screenHeight()
+    local width = math.min(sw - dp(36), dp(self.busy and 340 or 406))
+    local pad = dp(20)
+    local inner = width - 2 * pad
+    self.inner = inner
+    local body = VerticalGroup:new{ align = "left" }
+    local accessory
+    if self.busy then
+        accessory = Widgets.pill_button{
+            id = "notice_cancel", text = "取消", size = 13, height = dp(34),
+            solid_border = true, border_color = color.muted,
+            callback = function() self:onDismissChoice() end,
+        }
+    elseif self.version then
+        accessory = FrameContainer:new{
+            padding = dp(4), padding_left = dp(10), padding_right = dp(10),
+            margin = 0, bordersize = 0, background = color.tint, radius = dp(14),
+            Widgets.label(self.version, 12, true, color.ink_soft, math.floor(inner * 0.38)),
+        }
+    end
+    local title_w = inner - (accessory and accessory:getSize().w + dp(9) or 0)
+    local heading = Widgets.label(self.title, self.busy and 16 or 18, true, color.ink, title_w)
+    body[1] = accessory and Widgets.row_pair(inner, heading, accessory) or heading
+
+    if not self.busy then
+        self._actions = CenterContainer:new{
+            dimen = Geom:new{ w = inner, h = dp(39) }, self:buttons(),
+        }
+        local detail
+        if self.detail then
+            local line = wrappedText(self.detail, 13, false, color.ink_soft, inner - dp(12)*2, color.tint)
+            detail = FrameContainer:new{
+                padding = dp(10), padding_left = dp(12), padding_right = dp(12),
+                margin = 0, bordersize = 0, background = color.tint, radius = dp(6), line,
+            }
+        end
+        local room = sh - 2 * pad - dp(36) - body[1]:getSize().h - dp(12) - dp(20) - dp(39)
+            - (detail and detail:getSize().h + dp(12) or 0)
+        local text = wrappedText(self.text, 15, false, color.ink_soft, inner)
+        if text:getSize().h > room then
+            if text.free then text:free() end
+            self._scroll = require("ui/widget/scrolltextwidget"):new{
+                text = self.text, face = Theme.face(15), fgcolor = color.ink_soft,
+                width = inner, height = room, dialog = self, alignment = "left", justified = false,
+            }
+            Theme.styleScrollBar(self._scroll)
+            text = self._scroll
+        end
+        body[#body+1] = Widgets.vspace(12)
+        body[#body+1] = text
+        if detail then
+            body[#body+1] = Widgets.vspace(12)
+            body[#body+1] = detail
+        end
+        body[#body+1] = Widgets.vspace(20)
+        body[#body+1] = self._actions
+    end
+    local border = math.max(2, dp(1.5))
+    self._card = FrameContainer:new{
+        padding = pad - border, margin = 0, bordersize = border,
+        color = color.ink_soft, radius = dp(Theme.RADIUS.modal), background = color.paper, body,
+    }
+    self.dimen = Geom:new{ x=0, y=0, w=sw, h=sh }
+    -- A paper margin separates the dialog from the lines of the remote map.
+    self._card = FrameContainer:new{
+        padding = dp(5), margin = 0, bordersize = 0, radius = dp(Theme.RADIUS.modal + 5),
+        background = color.paper, self._card,
+    }
+    self[1] = CenterContainer:new{ dimen = self.dimen, self._card }
+end
+
+function M.notice(opts)
+    local dlg = Notice:new(opts)
+    UIManager:show(dlg)
+    return dlg
+end
+
 local CategoryGrid = ChoiceDialog:extend{}
 
 function CategoryGrid:rebuild()
@@ -494,18 +797,18 @@ function CategoryGrid:rebuild()
     local function tile(index)
         local opt = self.options[index]
         local focused = index == self.cursor_idx
-        local fg = focused and Theme.color.paper or Theme.color.ink
+        local fg = Theme.color.ink
         local text_width = tile_width - 2 * (Theme.dp(10) + border)
         local content = VerticalGroup:new{
             align = "left",
             Widgets.label(opt.text, 16, true, fg, text_width),
             Widgets.vspace(4),
-            Widgets.label(opt.hint, 11, false, focused and fg or Theme.color.ink_soft, text_width),
+            Widgets.label(opt.hint, 11, false, Theme.color.ink_soft, text_width),
         }
         local card = Widgets.card(tile_width, content, {
             pad_h = Theme.dp(10), pad_v = Theme.dp(compact and 5 or 11),
-            solid_border = true, border_color = (focused or opt.active) and Theme.color.ink or Theme.color.hair,
-            background = focused and Theme.color.ink or Theme.color.paper,
+            solid_border = true, border_color = (focused or opt.active) and Theme.color.ink_soft or Theme.color.hair,
+            background = focused and Theme.color.focus or Theme.color.paper,
         })
         local cell = Widgets.tap_cell(tile_width, card:getSize().h, function()
             self:activateOption(index)
@@ -538,7 +841,7 @@ function CategoryGrid:rebuild()
     self.layout = layout
     self._card = Widgets.card(width, body, {
         pad_h = pad, pad_v = Theme.dp(compact and 8 or 18), radius = Theme.dp(12),
-        solid_border = true, border_color = Theme.color.ink,
+        solid_border = true, border_color = Theme.color.ink_soft,
     })
     self.dimen = Geom:new{ x = 0, y = 0, w = Theme.screenWidth(), h = Theme.screenHeight() }
     self[1] = CenterContainer:new{ dimen = self.dimen, self._card }
