@@ -1,44 +1,88 @@
-# KRemote
+# KRemote · 用遥控器读 Kindle
 
-KRemote 让 Kindle 上的 KOReader 支持蓝牙遥控翻页、语音输入和阅读问答。主要适配已越狱的 Kindle Paperwhite 6（MediaTek 平台，固件 5.17）与 Google Chromecast Voice Remote G9N9N。其他机型和兼容遥控器的功能以实测为准。
+KRemote 能让 Chromecast 遥控器变成 Kindle 的翻页器。把 Kindle 放在支架上，按右键翻页，用音量键调亮度。读到喜欢的一句话，还可以用遥控器选中它，把想法说出来，存成书里的批注。
 
-[下载正式版](https://github.com/rollingshmily/Kremote/releases/latest) · [中文更新记录](CHANGELOG.md) · [协议与架构](docs/PROTOCOL.md)
+这是一款 **KOReader 插件**，需要一台已越狱并装好 KOReader 的 Kindle。翻页、调亮度和画线只用蓝牙，**不用连 Wi-Fi，也不用申请 API 密钥**。
 
-## 安装和配对
+[下载最新版](https://github.com/rollingshmily/Kremote/releases/latest) · [查看更新记录](CHANGELOG.md) · [已有旧版，怎么升级？](#更新插件)
 
-1. 在 Releases 下载 `Kindle_KRemote_KOReader_vX.Y.Z.zip` 和同名 `.sha256`。解压前可在下载目录执行 `shasum -a 256 -c 文件名.zip.sha256`。GitHub 自动生成的 Source code 压缩包没有可执行文件。
-2. 退出 KOReader，备份旧插件和 `koreader/settings/kremote/`。把解压出来的 `kremote.koplugin` 放入 Kindle 的 `koreader/plugins/`，确认目录下直接包含 `main.lua`。
-3. 重启 KOReader，打开「工具 → KRemote 遥控语音」，启动服务。插件会接管蓝牙，可能影响系统蓝牙音频设备。
-4. 同时按住遥控器返回键和主页键约 3 秒，指示灯闪烁时点击「扫描配对」，选中设备并连接。
+<p align="center">
+  <img src="docs/images/remote.png" width="30%" alt="按键映射，点遥控器上的按键就能改功能">
+  <img src="docs/images/selection.png" width="34%" alt="选中书里的一段话后，可以画线、记想法或提问">
+  <img src="docs/images/chat.png" width="32%" alt="针对选段追问，把回答存为这段话的批注">
+</p>
 
-## 日常使用
+<p align="center">按键设置 · 选中书里的句子 · 针对这句话追问（书摘和回答为演示内容）</p>
 
-- **按键映射**可在遥控器图上选择实体按键，分别配置单击与支持的长按动作。也可切换到列表。
-- **语音识别**可配置硅基流动、Groq、OpenAI 或局域网 Whisper。先在「语音实测」确认硬件能力。部分兼容款仅支持按住说话，松手识别。
-- **阅读问答**支持解读本页、翻译选段、连续追问与保存批注。在输入框内可直接语音输入。
-- 语音识别服务会收到录音，AI 服务可能收到问题、选段、页面文字或批注。请按自己的隐私需求选择服务。不要上传个人配置、配对文件、录音和含有隐私的日志。
+## 第一次用，先试试翻页
 
-## 更新和回退
+目前主要适配 **Kindle Paperwhite 6**（联发科平台，固件 5.17）和 **Google Chromecast 语音遥控器 G9N9N**。其他 Kindle 型号还需要实测。如果你用的是外形相同的兼容款，建议先试一下麦克风。有些型号能翻页，却不能录音。
 
-从 v0.6.4 及更早版本升级时，需手动安装一次带更新功能的版本。以后在面板顶部点击「检查更新」，阅读中文说明并确认。插件只检查正式版，下载和安装前分别核对 GitHub 资产的 SHA-256。请确保 Wi-Fi 可用，安装时不要连接 USB 存储或断电。完成后重启 KOReader。
+1. **下载安装包。** 打开[下载页](https://github.com/rollingshmily/Kremote/releases/latest)，在 **Assets** 里选文件名以 `Kindle_KRemote_KOReader_` 开头的 `.zip`。解压后会看到一个叫 `kremote.koplugin` 的文件夹。
+2. **把插件放进 Kindle。** 退出 KOReader，用 USB 线连接电脑。把整个 `kremote.koplugin` 文件夹复制到 Kindle 的 `koreader/plugins/` 里。安全弹出 Kindle，拔线，再打开 KOReader。
+3. **让 Kindle 找到遥控器。** 在 KOReader 顶部菜单打开「工具 → KRemote 遥控语音」，点「启动服务」。同时按住遥控器上的**返回键和主页键**约 3 秒，等指示灯闪烁，再点屏幕上的「扫描配对」。
+4. **翻一页试试。** 在扫描结果里找到 `Chromecast Remote`，点「配对连接」。看到「已连接」后，关掉面板，打开一本书。按 **→** 翻到下一页，再按 **←** 翻回来。
 
-公开仓库无需令牌。仓库私有时，可选择手动更新，或在 GitHub 创建仅限此仓库、Contents 只读、有到期时间的细粒度令牌。把令牌作为单行文本保存在 Kindle 的 `koreader/settings/kremote/github.token`，任何能访问该存储的人都能读取它。请勿使用账号密码或写入权限令牌。不要把它放入插件目录。转公开后删除该文件并撤销令牌。
+找不到 KRemote 菜单？在电脑上检查一下，文件路径应该是 `koreader/plugins/kremote.koplugin/main.lua`。解压时很容易多套一层文件夹。
 
-个人设置保存在 `koreader/settings/kremote/`。在线更新保留上一版程序目录 `koreader/plugins/kremote.koplugin.previous`。若需回退，先退出 KOReader，将当前插件移出插件目录，再把备份改回 `kremote.koplugin`。备份只包含程序，不能还原新版对个人设置格式的变更。
+平时用 Kindle 听书的话，请留意 KRemote 运行时会接管蓝牙，可能影响蓝牙耳机的连接。
 
-## 构建和发布
+## 读书时，哪些键最有用？
 
-开发依赖为 Go 1.22 或更高版本、Python 3、LuaJIT 和 POSIX shell。在仓库根目录运行 `sh build.sh`，执行 Go 竞态测试、Lua 界面测试、ARMv7 交叉编译，产出安装包与校验文件。
+| 想做什么 | 默认按键 |
+| --- | --- |
+| 翻到上一页、下一页 | ← / → |
+| 调屏幕亮度 | 短按侧面的音量 − / ＋ |
+| 缩小、放大字号 | 长按侧面的音量 − / ＋ |
+| 切换夜间模式 | 主页键（小房子） |
+| 打开章节目录 | Netflix |
+| 加书签，再按一次取消 | YouTube |
+| 逐条查看本页的划线和想法 | 按 ↑ / ↓ 切换，按 OK 查看 |
+| 清掉屏幕残影 | 长按 OK |
 
-发布新版本时，先在 `CHANGELOG.md` 顶部写入对应的 `## vX.Y.Z` 和简短中文说明，再执行以下命令，版本号按实际情况替换。
+习惯用下键翻页？打开「按键映射」，选「单击」，点遥控器图上的 **↓**，再选「翻页与跳转 → 下一页」。想给长按安排另一个功能，就切到「长按」再选一次。
 
-```sh
-python3 scripts/release.py bump 0.6.6
-sh build.sh
-```
+## 读到喜欢的一句话，怎么画线？
 
-将版本文件、源代码和更新记录一并提交到 main。GitHub Actions 会在插件元数据变更时测试、创建标签并发布 Release。也可在 Actions 手动运行「KRemote 中文发版」。工作流拒绝覆盖已发布版本，不需要额外配置个人令牌。
+按一下遥控器**右下角的信源键**（电源键旁边），屏幕上会选中一句话。这时方向键用来选文字。
 
-## 版权与许可
+- 按 **↑ / ↓** 找到想画线的那一句。
+- 还想多选一句，就按 **→**。多选了就按 **←** 收回来一句。
+- 按 **OK**，选「直接划线保存」。想退出选句，按返回键。
 
-Copyright © 2026 rollingshmily。KRemote 采用 [GNU AGPL 第 3 版](LICENSE)（AGPL-3.0-only）。第三方声明见 [COPYRIGHT](COPYRIGHT)。
+如果你已经配好了语音，也可以在按 OK 后选「划线并语音记想法」。按住语音键说出你的想法，松开后，识别出的文字会记在这段划线旁边。
+
+## 想用语音记笔记，或者问 AI？
+
+先让 Kindle 连上 Wi-Fi。**只想把说的话变成文字，配好语音识别就够了。** 想让 AI 回答问题，再设置「AI 对话」。
+
+### 先试试麦克风
+
+打开「语音识别」，选择你用的服务（硅基流动、Groq、OpenAI 等），点「填写密钥」，填入对应的 API 密钥。也可以连接自己在局域网里搭建的 Whisper 服务。
+
+点面板底部的「语音实测」。按住遥控器上**带四个圆点的黑色按钮**，说一句话再松开，看看屏幕上显示的文字对不对。部分兼容款只支持按住说话，不能单击免提。
+
+打开书内搜索框，按住语音键说一个人名。松手后，人名就会填进搜索框。写批注时也可以这样用。
+
+### 选中一段话，问问 AI
+
+打开「AI 对话」，点「编辑」或「+ 新增」，选好服务和模型，填好密钥，保存后点「测连通」。回到书里，用信源键选中一段话，直接按住语音键提问。
+
+> 那年冬天，渡口最后一班船开走了，守灯人仍旧把岸边的灯一盏一盏点亮。
+
+读到这句，可以问“船都开走了，他为什么还要点灯？”看完回答，再按语音键追问“如果删掉‘一盏一盏’，读起来有什么不同？”
+
+想把这段回答留在书里，就点「存为该段批注」。
+
+**哪些内容会发出去？** 语音识别服务会收到录音。向 AI 提问时，你选用的 AI 服务可能会收到问题、选中的段落、本页文字或批注。
+
+## 更新插件
+
+- **v0.6.4 及更早版本**需要手动升级一次。退出 KOReader，备份设置，把旧的 `kremote.koplugin` 文件夹移到电脑上，再按上面的安装步骤放入新版。
+- **从 v0.6.5 起**，连上 Wi-Fi，点 KRemote 面板顶部的「检查更新」。看完中文更新说明，点「下载并安装」，完成后重启 KOReader。安装期间请保持供电，不要连接 USB 存储。
+
+**仓库私有期间，Kindle 需要单独授权才能在线更新。** 你可以[给 Kindle 配置只读权限](docs/MAINTENANCE.md#私有仓库的在线更新)，也可以继续用电脑下载，接 USB 线手动升级。
+
+[备份与回退](docs/MAINTENANCE.md#备份和回退) · [构建与发版](docs/MAINTENANCE.md#构建和发布) · [通信协议](docs/PROTOCOL.md)
+
+© 2026 rollingshmily · [GNU AGPL v3.0](LICENSE)（AGPL-3.0-only）· [第三方版权声明](COPYRIGHT)
