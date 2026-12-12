@@ -23,6 +23,11 @@ local function registerMenuOrderEntry(module_name)
     if not ok or type(order) ~= "table" or type(order.tools) ~= "table" then
         return
     end
+    local found = false
+    for _, item in ipairs(order.tools) do
+        if item == "kremote_reading" then found = true end
+    end
+    if not found then table.insert(order.tools, 1, "kremote_reading") end
     for _, item in ipairs(order.tools) do
         if item == "kremote" then
             return
@@ -58,7 +63,25 @@ local DEFAULT_PREFS = {
     prefs_version = 2,
 }
 
-local initial_bt_off_synced = false
+-- Keep old gesture assignments working after the other plugin is disabled.
+-- Never claim its action names when it is enabled.
+local function hasAssistant()
+    local loader = package.loaded.pluginloader
+    for _, module in ipairs(loader and loader.enabled_plugins or {}) do
+        if module.name == "assistant" then return true end
+    end
+    return false
+end
+
+local reading_actions = {
+    { "ai_ask_question", "KRemoteAskText", "打字提问" },
+    { "ai_recap", "KRemoteAIRecap", "前情提要" },
+    { "ai_xray", "KRemoteAIXRay", "X-Ray" },
+    { "ai_quick_note", "KRemoteVoicePrompt", "随手记" },
+    { "ai_book_info", "KRemoteBookGuide", "书籍导读与推荐" },
+    { "ai_annotations", "KRemoteAIAnnotations", "整理划线与想法" },
+    { "ai_summary_using_annotations", "KRemoteBookSummary", "根据划线总结本书" },
+}
 
 function KRemote:loadSettings()
     if self.settings then
@@ -103,6 +126,30 @@ function KRemote:getInjectPrefs()
     }
 end
 
+local function registerDictionary(dictionary)
+    if not dictionary or not dictionary.addToDictButtons then return end
+    local function add(kind, label)
+        dictionary:addToDictButtons{
+            id = "kremote_" .. kind,
+            text = label,
+            conditional = true,
+            row_group = "kremote_reading",
+            show_func = function(popup)
+                return not popup.is_wiki and type(popup.word) == "string" and popup.word ~= ""
+            end,
+            callback = function(popup)
+                local ctx = CursorNav.getReadingContext()
+                ctx.selected_text, ctx.selected_note = popup.word, ""
+                ctx.selection, ctx.highlight_index = nil, nil
+                AIChat.lookup(ctx, kind)
+            end,
+        }
+    end
+    add("define", "AI 释义")
+    add("term", "X-Ray")
+    add("wiki", "AI 百科")
+end
+
 function KRemote:init()
     self:loadSettings()
     UINav.setEnabled(self:getPref("ui_nav_enabled") ~= false)
@@ -115,6 +162,9 @@ function KRemote:init()
     end
     AIChat.setup{
         backend = self.backend,
+        ensure_wifi = function(fn) return self:ensureWifiReady(fn) end,
+        open_settings = function() self:openPanel("ai") end,
+        quick_note = function(text) VoiceInject.openQuickNoteDialog(text) end,
         show_toast = VoiceInject.showToast,
         append_note_file = VoiceInject.appendNoteFile,
         get_pref = function(k) return self:getPref(k) end,
@@ -127,12 +177,25 @@ function KRemote:init()
             pcall(function() self.backend:restartDaemon() end)
         end
         EventServer.start(function() return self:getInjectPrefs() end)
-    elseif not initial_bt_off_synced and self:getPref("bt_follow_service") ~= false then
-        -- 未开启 KRemote 时随服务联动关闭 Kindle 原生蓝牙（仅首次冷启动在后台异步执行，零界面卡顿、不影响 Wi-Fi）
-        initial_bt_off_synced = true
-        if type(self.backend.powerOffBTAsync) == "function" then
-            pcall(self.backend.powerOffBTAsync, self.backend)
-        end
+    end
+
+    registerDictionary(self.ui and self.ui.dictionary)
+    local highlight = self.ui and self.ui.highlight
+    if highlight and highlight.addToHighlightDialog then
+        highlight:addToHighlightDialog("kremote_reading", function(reader, index)
+            return {
+                text = "问 AI",
+                callback = function()
+                    local sel = reader.selected_text
+                    if not sel or not sel.text then return end
+                    local ctx = CursorNav.getReadingContext()
+                    ctx.selected_text, ctx.selection = sel.text, sel
+                    ctx.highlight_index, ctx.selected_note = index, sel.note or ""
+                    if reader.onClose then reader:onClose() end
+                    AIChat.selectionTools(ctx)
+                end,
+            }
+        end)
     end
 
     self:onDispatcherRegisterActions()
@@ -141,7 +204,44 @@ function KRemote:init()
     end
 end
 
+-- Only show a reminder when explicitly enabled. No book text is sent on open.
+function KRemote:onReaderReady()
+    local settings = self.ui and self.ui.doc_settings
+    if not settings or not self:getPref("recap_reminder") then return end
+    local last = tonumber(settings:readSetting("kremote_last_read"))
+    local progress = tonumber(settings:readSetting("percent_finished")) or 0
+    if not last or os.time() - last < 86400 or progress <= 0 or progress >= 1 then return end
+    UIManager:nextTick(function()
+        if not self.ui.document then return end
+        UIManager:show(ConfirmBox:new{
+            text = "隔了一天没读这本书了，要用已读摘录回顾一下前情吗？",
+            ok_text = "回顾前情",
+            cancel_text = "继续读",
+            ok_callback = function() AIChat.bookRecap() end,
+        })
+    end)
+end
+
+function KRemote:onSaveSettings()
+    if self.ui and self.ui.doc_settings and self:getPref("recap_reminder") then
+        self.ui.doc_settings:saveSetting("kremote_last_read", os.time())
+    end
+end
+
 function KRemote:onDispatcherRegisterActions()
+    local compat = not hasAssistant()
+    for _, a in ipairs(reading_actions) do
+        local action = { category = "none", event = a[2], title = "KRemote：" .. a[3], general = true }
+        if a[2] == "KRemoteAskText" or a[2] == "KRemoteBookGuide" or a[2] == "KRemoteBookSummary" then
+            Dispatcher:registerAction("kremote_" .. a[1], action)
+        end
+        if compat then
+            Dispatcher:registerAction(a[1], {
+                category = "none", event = a[2], general = true,
+                title = "原手势 · " .. a[3],
+            })
+        end
+    end
     Dispatcher:registerAction("kremote_open_panel", {
         category = "none",
         event = "KRemoteOpenPanel",
@@ -245,6 +345,11 @@ function KRemote:ensureWifiReady(on_ready)
 end
 
 function KRemote:addToMainMenu(menu_items)
+    menu_items.kremote_reading = {
+        text = "阅读 AI",
+        sorting_hint = "tools",
+        callback = function() AIChat.openToolbox() end,
+    }
     menu_items.kremote = {
         text = "KRemote",
         text_func = function()
@@ -260,12 +365,13 @@ function KRemote:addToMainMenu(menu_items)
     }
 end
 
-function KRemote:openPanel()
+function KRemote:openPanel(tab)
     if self._active_panel and not self._active_panel.closed then
         UIManager:close(self._active_panel)
     end
     local ok, panel_or_err = xpcall(function()
         local panel = PanelDialog:new{
+            active_tab = tab or "devices",
             plugin = self,
             backend = self.backend,
         }
@@ -344,8 +450,23 @@ function KRemote:onKRemoteVoicePrompt()
     return true
 end
 
+function KRemote:onKRemoteAskText()
+    AIChat.prompt()
+    return true
+end
+
+function KRemote:onKRemoteBookGuide()
+    AIChat.bookGuide()
+    return true
+end
+
+function KRemote:onKRemoteBookSummary()
+    AIChat.summarizeHighlights()
+    return true
+end
+
 function KRemote:onKRemoteVoiceAI()
-    AIChat.ask("")
+    AIChat.openToolbox()
     return true
 end
 
@@ -391,6 +512,7 @@ end
 
 -- 注意：切换书籍/退出阅读器时会调用 onCloseWidget，此处绝不能停掉后台蓝牙与 EventServer
 function KRemote:onCloseWidget()
+    AIChat.close()
     CursorNav.exit(true)
     UINav.clearPointer()
     if self.settings then

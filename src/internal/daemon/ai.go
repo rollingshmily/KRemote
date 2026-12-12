@@ -70,11 +70,10 @@ func (d *Daemon) CancelAIChat() {
 	}
 }
 
-func (d *Daemon) StartAIChat(in AIChatHTTPRequest) (string, error) {
+func prepareChat(in AIChatHTTPRequest, cfg Config) (llm.ChatRequest, error) {
 	if len(in.Messages) == 0 {
-		return "", errors.New("messages is required")
+		return llm.ChatRequest{}, errors.New("messages is required")
 	}
-	cfg := d.GetConfig()
 
 	chatReq := llm.ChatRequest{
 		Handler:     strings.TrimSpace(in.Handler),
@@ -119,12 +118,20 @@ func (d *Daemon) StartAIChat(in AIChatHTTPRequest) (string, error) {
 		chatReq.MaxTokens = cfg.AI.MaxTokens
 	}
 	if chatReq.Endpoint == "" {
-		return "", errors.New("未配置 AI 接口地址（请在 KRemote「语音与 AI」面板配置）")
+		return llm.ChatRequest{}, errors.New("未配置 AI 接口地址（请在 KRemote「AI 对话」面板配置）")
 	}
 	if chatReq.APIKey == "" && !strings.HasPrefix(strings.ToLower(chatReq.Endpoint), "http://127.") && !strings.HasPrefix(strings.ToLower(chatReq.Endpoint), "http://192.168.") && !strings.HasPrefix(strings.ToLower(chatReq.Endpoint), "http://10.") {
-		return "", errors.New("未配置 AI API Key（请在 KRemote「语音与 AI」填写密钥）")
+		return llm.ChatRequest{}, errors.New("未配置 AI API Key（请在 KRemote「AI 对话」填写密钥）")
 	}
 
+	return chatReq, nil
+}
+
+func (d *Daemon) StartAIChat(in AIChatHTTPRequest) (string, error) {
+	chatReq, err := prepareChat(in, d.GetConfig())
+	if err != nil {
+		return "", err
+	}
 	d.aiMu.Lock()
 	if d.aiCancel != nil {
 		d.aiCancel()

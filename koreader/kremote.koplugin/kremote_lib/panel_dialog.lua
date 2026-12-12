@@ -878,10 +878,8 @@ end
 
 function PanelDialog:onTestAI()
     if not self.running then
-        self.feedback_text = "请先启动服务后再测试 AI 对话接口"
-        self.feedback_ok = false
-        self:rebuildLayout()
-        self:refreshScreen("ui", false)
+        -- A standalone probe should never attach the current book to a test.
+        AIChat.ask("请只回复「连接成功」。", { has_doc = false }, true)
         return
     end
     local function go()

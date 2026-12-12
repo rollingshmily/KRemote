@@ -20,9 +20,10 @@ import (
 	"kremote/internal/update"
 )
 
-var Version = "v0.6.5"
+var Version = "v0.7.0"
 
 func main() {
+	aiStdio := flag.Bool("ai-stdio", false, "Run a single reading AI request over standard input/output")
 	modeDaemon := flag.Bool("daemon", false, "Run KRemote background daemon")
 	modeCheckBT := flag.Bool("check-bt", false, "Probe PW6 /dev/stpbt and run HCI Reset hardware self-test")
 	modeBTOff := flag.Bool("bt-off", false, "Power off Kindle Bluetooth radio safely without affecting Wi-Fi")
@@ -34,6 +35,10 @@ func main() {
 	target := flag.String("target", "", "Expected release tag")
 	digest := flag.String("digest", "", "Expected SHA-256")
 	flag.Parse()
+	if *aiStdio {
+		daemon.RunReadingChat(os.Stdin, os.Stdout)
+		return
+	}
 	if *updateMode != "" {
 		root, err := filepath.Abs(*pluginDir)
 		data, e := filepath.Abs(filepath.Dir(*configPath))

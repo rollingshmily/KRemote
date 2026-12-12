@@ -1288,6 +1288,96 @@ run_scheduled()
 check(ai_requests[5].messages[2].content:find("绝对不要剧透", 1, true) ~= nil, "bookRecap enforces anti-spoiler guard")
 UIManager_obj:getNthTopWidget(1):close()
 
+-- Touch-only reading must work with neither a paired remote nor a daemon.
+;(function()
+    local actions, menu, buttons, dialogs, requests = {}, {}, {}, {}, {}
+    local original_register = package.loaded.dispatcher.registerAction
+    package.loaded.dispatcher.registerAction = function(_, id, spec) actions[id] = spec.event end
+    local reader = mock_reader_ui
+    reader.highlight:clear()
+    UIManager_obj._window_stack = { {widget = reader} }
+    reader.menu = { registerToMainMenu = function(_, plugin) plugin:addToMainMenu(menu) end }
+    reader.dictionary = { addToDictButtons = function(_, spec) buttons[spec.id] = spec end }
+    reader.highlight.addToHighlightDialog = function(_, key, fn) dialogs[key] = fn end
+    reader.highlight.onClose = function(self) self.selected_text = nil end
+    local old_text = reader.document.getTextFromXPointers
+    reader.document.getPageXPointer = function(_, n) return n end
+    reader.document.getTextFromXPointers = function(_, a,b)
+        if b > 18 or a < 1 then return "后文不该出现" end
+        return "摘录" .. a
+    end
+    local backend = {
+        isDaemonRunningFast = function() return false end,
+        getConfig = function() return {ai={model="mock"}} end,
+        startAIChat = function(_, req) requests[#requests+1] = req; return {ok=true} end,
+        cancelAIChat = function() end,
+        getAIStatus = function() end,
+        startDaemon = function() error("touch must not enable BT") end,
+        powerOffBTAsync = function() error("touch must not change BT") end,
+    }
+    local function top() return UIManager_obj:getNthTopWidget(1) end
+    local function content() return requests[#requests].messages[2].content end
+    local kr = dofile(PLUGIN_DIR .. "/main.lua"):new{ ui=reader, backend=backend }
+    check_eq(actions.ai_ask_question, "KRemoteAskText", "existing top corner gesture opens keyboard")
+    check_eq(actions.ai_xray, "KRemoteAIXRay", "existing X-Ray gesture")
+    package.loaded.pluginloader = {enabled_plugins={{name="assistant"}}}
+    actions = {}
+    kr:onDispatcherRegisterActions()
+    check(not actions.ai_recap and actions.kremote_ai_recap, "no collision if both enabled")
+    package.loaded.pluginloader = nil
+    menu.kremote_reading.callback()
+    check_eq(#top().options, 8, "eight touch shortcuts")
+    check_eq(#requests, 0, "opening tools sends no book text")
+    top():activateOption(3)
+    check(content():find("摘录17") and not content():find("后文不该出现"), "recap stops at current page")
+    check(requests[1].messages[1].content:find("不连续"), "no guessing missing parts of book")
+    AIChat.close()
+    kr:onKRemoteAskText()
+    local entry = top()
+    entry.input = "这个人是谁"
+    entry.buttons[1][2].callback()
+    check(content():find("这个人是谁") and content():find("当前屏幕"), "text question carries current page")
+    AIChat.onDaemonEvent{request_id=requests[#requests].request_id,state="done",content="模拟回答"}
+    top():promptFollowupText()
+    local next_entry = top()
+    next_entry.input = "为什么"
+    next_entry.buttons[1][2].callback()
+    check_eq(requests[#requests].messages[3].content, "模拟回答", "touch follow-up includes prior answer")
+    AIChat.close()
+    reader.highlight.selected_text = {text="选中的原文",pos0="a",pos1="b"}
+    dialogs.kremote_reading(reader.highlight, 1).callback()
+    check(not reader.highlight.selected_text and #top().options==6, "selection retained after closing native menu")
+    top():activateOption(2)
+    check(content():find("选中的原文") and top().read_ctx.highlight_index==1, "selection keeps existing annotation")
+    AIChat.close()
+    buttons.kremote_term.callback{word="某个人名"}
+    check(content():find("某个人名") and content():find("摘录17"), "dictionary X-Ray uses term and prior pages")
+    AIChat.close()
+    menu.kremote_reading.callback()
+    top():activateOption(4)
+    check(content():find("X%-Ray") and content():find("摘录17"), "touch X-Ray")
+    AIChat.close()
+    local rc = require("kremote_lib/reading_context")
+    check_eq(rc.limit("甲乙", 5), "甲", "valid UTF-8 excerpt")
+    local pdf = {getCurrentPage=function() return 3 end, document={getTextBoxes=function(_,n) return {{{word="PDF"..n}}} end}}
+    local before = rc.previousPages(pdf)
+    check(before:find("PDF2") and not before:find("PDF3"), "PDF page boundaries")
+    pdf.getCurrentPage=function() return 1 end
+    check_eq(rc.previousPages(pdf), "", "first page fallback")
+    local before_test=#requests
+    local panel = kr:openPanel("ai")
+    check_eq(panel.active_tab, "ai", "direct AI settings")
+    panel:onTestAI()
+    check(#requests == before_test+1 and not content():find("社会契约论"), "AI test with no BT and no book")
+    AIChat.close()
+    UIManager_obj:close(panel)
+    reader.document.getPageXPointer = nil
+    reader.document.getTextFromXPointers = old_text
+    reader.menu, reader.dictionary = nil, nil
+    package.loaded.dispatcher.registerAction = original_register
+    AIChat.setup{backend=mock_backend}
+end)()
+
 -- 6.3 DispatcherBridge 编码/解码与 EventServer /koreader/dispatcher 投递验证
 local executed_dispatcher = nil
 package.loaded["dispatcher"].execute = function(_, tbl) executed_dispatcher = tbl end

@@ -18,10 +18,12 @@ if not ok_json then
     end
 end
 
+local worker_ok, Worker = pcall(require, "kremote_lib/reading_worker")
+
 local Backend = {}
 Backend.__index = Backend
 
-Backend.VERSION = "v0.6.5"
+Backend.VERSION = "v0.7.0"
 Backend.API_BASE = "http://127.0.0.1:8765"
 Backend.DEFAULT_PID_FILE = "/tmp/kremote_run/kremote.pid"
 
@@ -496,6 +498,7 @@ function Backend:saveLocalConfig(cfg)
 end
 
 function Backend:getConfig()
+    if not self:isDaemonRunningFast() then return self:loadLocalConfig() end
     local cfg, err = self:request("GET", "/config", nil, 0.4)
     if cfg then
         return cfg, nil
@@ -536,14 +539,36 @@ function Backend:simulateVoice(text)
 end
 
 function Backend:startAIChat(req_tbl)
-    return self:request("POST", "/ai/chat", req_tbl or {}, 0.6)
+    if self.reading_worker then self:cancelAIChat() end
+    if self:isDaemonRunningFast() then
+        return self:request("POST", "/ai/chat", req_tbl or {}, 0.6)
+    end
+    local ok, worker, err = pcall(function()
+        if not worker_ok then return nil, "KOReader 缺少后台任务支持，请更新 KOReader" end
+        return Worker.start("exec sh " .. shellQuote(self.ctl_script) .. " ai-stdio",
+            json.encode(req_tbl), req_tbl.request_id, safeJsonDecode)
+    end)
+    if not ok then return nil, "阅读 AI 启动失败，请检查 KOReader 版本和安装包" end
+    if not worker then return nil, err end
+    self.reading_worker = worker
+    return { ok = true, request_id = req_tbl.request_id }
 end
 
 function Backend:cancelAIChat()
+    if self.reading_worker then
+        self.reading_worker:close()
+        self.reading_worker = nil
+        return { ok = true }
+    end
     return self:request("POST", "/ai/cancel", {}, 0.5)
 end
 
 function Backend:getAIStatus()
+    if self.reading_worker then
+        local event = self.reading_worker:poll()
+        if event and event.state ~= "streaming" then self.reading_worker = nil end
+        return event
+    end
     return self:request("GET", "/ai/status", nil, 0.35)
 end
 

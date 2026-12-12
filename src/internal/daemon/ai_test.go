@@ -167,3 +167,41 @@ func TestConfigV2KeyMapMigration(t *testing.T) {
 		t.Fatalf("expected profiles:[], got %s (err=%v)", string(rawOut), err)
 	}
 }
+
+func TestReadingChatWithoutDaemon(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var in struct {
+			Messages []llm.Message `json:"messages"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&in); err != nil || len(in.Messages) != 3 || in.Messages[2].Content != "再说说" {
+			t.Errorf("wrong conversation: %+v, %v", in, err)
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"第一句\"}}]}\n\ndata: {\"choices\":[{\"delta\":{\"content\":\"。\"}}]}\n\ndata: [DONE]\n\n")
+	}))
+	defer srv.Close()
+	stream := true
+	input, _ := json.Marshal(AIChatHTTPRequest{RequestID: "r1", Endpoint: srv.URL, Handler: "openai", Model: "demo", Stream: &stream,
+		Messages: []llm.Message{{Role: "user", Content: "开头"}, {Role: "assistant", Content: "回答"}, {Role: "user", Content: "再说说"}}})
+	var output bytes.Buffer
+	RunReadingChat(bytes.NewReader(input), &output)
+	dec := json.NewDecoder(&output)
+	var first, final AIStatusSnapshot
+	if dec.Decode(&first) != nil || first.State != "streaming" || first.RequestID != "r1" {
+		t.Fatalf("first: %+v", first)
+	}
+	if dec.Decode(&final) != nil || final.State != "done" || final.Content != "第一句。" {
+		t.Fatalf("final: %+v", final)
+	}
+}
+
+func TestReadingChatFailsWithoutConfiguration(t *testing.T) {
+	for _, input := range []string{"{", "{}", `{"messages":[{"role":"user","content":"private-book"}],"endpoint":"https://example.invalid"}`} {
+		var output bytes.Buffer
+		RunReadingChat(strings.NewReader(input), &output)
+		var event AIStatusSnapshot
+		if json.Unmarshal(output.Bytes(), &event) != nil || event.State != "error" || event.Error == "" || strings.Contains(output.String(), "private-book") {
+			t.Fatalf("unexpected failure event: %q", output.String())
+		}
+	}
+}

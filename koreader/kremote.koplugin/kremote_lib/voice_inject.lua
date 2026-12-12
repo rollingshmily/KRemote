@@ -385,9 +385,9 @@ end
 function M.openQuickNoteDialog(initial_text)
     local dlg
     dlg = InputDialog:new{
-        title = "KRemote 语音速记",
+        title = "随手记",
         input = initial_text or "",
-        input_hint = "按遥控器语音键说话，或在此编辑文字",
+        input_hint = "写下你的想法，也可以按语音键输入",
         buttons = {
             {
                 {

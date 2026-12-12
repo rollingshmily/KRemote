@@ -83,6 +83,8 @@ local function utf8Preview(s, max_chars)
     return s
 end
 
+local ReadingContext = require("kremote_lib/reading_context")
+
 local function getReaderUI()
     local ReaderUI = package.loaded["apps/reader/readerui"]
     local ui = ReaderUI and ReaderUI.instance
@@ -324,7 +326,7 @@ function M.getCurrentPageText(max_bytes)
     end
     txt = (txt or ""):gsub("^%s+", ""):gsub("%s+$", "")
     if #txt > max_bytes then
-        txt = txt:sub(1, max_bytes)
+        txt = ReadingContext.limit(txt, max_bytes)
     end
     return txt
 end
@@ -380,6 +382,10 @@ local function currentCursorSelection()
         end
     end
     return nil
+end
+
+function M.getPreviousPages()
+    return ReadingContext.previousPages(getReaderUI())
 end
 
 function M.getReadingContext()
@@ -445,6 +451,10 @@ function M.getReadingContext()
         end
     end
 
+    if ui.toc and ui.toc.getTocTitleByPage and ui.getCurrentPage then
+        local ok, chapter = pcall(function() return ui.toc:getTocTitleByPage(ui:getCurrentPage()) end)
+        if ok then ctx.chapter = cleanText(chapter) end
+    end
     ctx.page_text = M.getCurrentPageText(4500)
     return ctx
 end
@@ -461,14 +471,17 @@ function M.saveSelectionAsHighlight(sel_override)
     if not sel or not sel.pos0 or not sel.pos1 or cleanText(sel.text) == "" then
         return nil, "未选中有效文字"
     end
+    local previous_selection = ui.highlight.selected_text
     ui.highlight.selected_text = {
         text = sel.text,
         pos0 = sel.pos0,
         pos1 = sel.pos1,
         pboxes = sel.pboxes,
         sboxes = sel.sboxes,
+        ext = sel.ext,
     }
     local ok, idx = pcall(ui.highlight.saveHighlight, ui.highlight, false)
+    ui.highlight.selected_text = previous_selection
     if not ok or not idx then
         return nil, "保存划线失败"
     end
