@@ -23,7 +23,7 @@ local worker_ok, Worker = pcall(require, "kremote_lib/reading_worker")
 local Backend = {}
 Backend.__index = Backend
 
-Backend.VERSION = "v0.7.1"
+Backend.VERSION = "v0.7.2"
 Backend.API_BASE = "http://127.0.0.1:8765"
 Backend.DEFAULT_PID_FILE = "/tmp/kremote_run/kremote.pid"
 

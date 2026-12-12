@@ -16,6 +16,7 @@ local Refresh = require("kremote_lib/ui_refresh")
 local Theme = require("kremote_lib/ui_theme")
 local Widgets = require("kremote_lib/ui_widgets")
 local AIChat = require("kremote_lib/ai_chat")
+local ChoiceDialog = require("kremote_lib/ui_dialog")
 local CursorNav = require("kremote_lib/cursor_nav")
 
 local unpack = table.unpack or unpack
@@ -439,7 +440,7 @@ function M.openQuickNoteDialog(initial_text)
             },
         },
     }
-    UIManager:show(dlg)
+    ChoiceDialog.showWindow(dlg)
     dlg:onShowKeyboard()
 end
 

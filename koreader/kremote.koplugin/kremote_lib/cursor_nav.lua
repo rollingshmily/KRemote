@@ -3,7 +3,6 @@
 
 local Event = require("ui/event")
 local Geom = require("ui/geometry")
-local TextViewer = require("ui/widget/textviewer")
 local UIManager = require("ui/uimanager")
 local logger = require("logger")
 
@@ -2066,10 +2065,10 @@ function M.inspectFocusedHighlight()
             if has_note then
                 body = body .. "\n\n【书友想法】\n" .. tostring(item.note)
             end
-            UIManager:show(TextViewer:new{
+            ChoiceDialog.showText{
                 title = entry.is_weink_dict and "微信读书 AI 百科" or "微信读书划线与想法",
                 text = body,
-            })
+            }
         end
         return true
     end
@@ -2087,10 +2086,10 @@ function M.inspectFocusedHighlight()
                     if has_note then
                         body = body .. "\n\n【我的想法 / 批注】\n" .. tostring(item.note)
                     end
-                    UIManager:show(TextViewer:new{
+                    ChoiceDialog.showText{
                         title = "划线与想法详情",
                         text = body,
-                    })
+                    }
                 end,
             },
             {

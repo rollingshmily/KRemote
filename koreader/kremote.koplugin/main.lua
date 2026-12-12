@@ -11,6 +11,7 @@ local WidgetContainer = require("ui/widget/container/widgetcontainer")
 local logger = require("logger")
 
 local AIChat = require("kremote_lib/ai_chat")
+local ChoiceDialog = require("kremote_lib/ui_dialog")
 local Backend = require("kremote_lib/backend")
 local CursorNav = require("kremote_lib/cursor_nav")
 local EventServer = require("kremote_lib/event_server")
@@ -376,7 +377,7 @@ function KRemote:openPanel(tab)
             backend = self.backend,
         }
         self._active_panel = panel
-        UIManager:show(panel)
+        ChoiceDialog.showWindow(panel)
         return panel
     end, debug.traceback)
     if not ok then

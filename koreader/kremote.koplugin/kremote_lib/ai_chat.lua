@@ -865,7 +865,6 @@ end
 --   4. 底栏：语音追问提示 + 实时页码 [第 1/2 页] + [键盘追问] [存为批注/笔记] [更多 (OK)]
 -- ---------------------------------------------------------------------------
 local AIChatViewer = InputContainer:extend{
-    modal = true,
     covers_fullscreen = false,
 }
 
@@ -904,14 +903,8 @@ function AIChatViewer:init()
 end
 
 function AIChatViewer:isTopmostWindow()
-    local stack = UIManager._window_stack or {}
-    for i = #stack, 1, -1 do
-        local w = stack[i] and stack[i].widget
-        if w and not w.toast then
-            return w == self
-        end
-    end
-    return true
+    local top = ChoiceDialog.topWindow()
+    return top == nil or top == self
 end
 
 function AIChatViewer:closeFollowupDialog()
@@ -1605,8 +1598,7 @@ function AIChatViewer:sendFollowup(question, ready)
     return true
 end
 
--- KOReader stacks ordinary dialogs below the modal answer. The editor must
--- be modal too, so both it and its keyboard stay above a streaming answer.
+-- Keep the question and its keyboard together even over a modal parent.
 local function questionEditor(options)
     options.modal = true
     options.width = math.floor(Theme.screenWidth() * 0.90)
@@ -1816,7 +1808,10 @@ function AIChatViewer:onCloseWidget()
     self:stopPoller()
     self:closeFollowupDialog()
     if active_viewer == self then
-        active_viewer = nil
+        active_viewer = self.previous_viewer
+        while active_viewer and active_viewer.closed do
+            active_viewer = active_viewer.previous_viewer
+        end
     end
     Refresh.on_close_floating(self._card and self._card.dimen, self.dimen)
 end
@@ -1831,9 +1826,6 @@ function AIChatViewer:close()
     self.closed = true
     self:stopPoller()
     self:closeFollowupDialog()
-    if active_viewer == self then
-        active_viewer = nil
-    end
     UIManager:close(self)
 end
 
@@ -1851,10 +1843,17 @@ function M.onDaemonEvent(payload)
 end
 
 local function openViewer(ctx_override, initial_voice_message)
+    -- A test or a new chat started in Settings must not overwrite the
+    -- conversation underneath. The backend can only stream one reply.
+    if active_viewer and active_viewer.streaming then
+        showToast("上一条回答还在生成，请稍后再试", 2.5, "○")
+        return nil
+    end
     local read_ctx = ctx_override or CursorNav.getReadingContext()
     local provider = M.resolveActiveProvider()
 
     local viewer = AIChatViewer:new{
+        previous_viewer = active_viewer,
         read_ctx = read_ctx,
         initial_voice_message = initial_voice_message,
         provider_label = provider.source_label .. " · " .. tostring(provider.model or ""),
@@ -1863,7 +1862,7 @@ local function openViewer(ctx_override, initial_voice_message)
         messages = {},
     }
     active_viewer = viewer
-    UIManager:show(viewer)
+    ChoiceDialog.showWindow(viewer)
 
     return viewer
 end
@@ -1876,7 +1875,7 @@ end
 
 function M.ask(question, ctx_override, fresh_topic)
     question = trim(question)
-    if active_viewer and not active_viewer.closed then
+    if M.isViewerOpen() and active_viewer:isTopmostWindow() then
         if fresh_topic then
             active_viewer.read_ctx = ctx_override or CursorNav.getReadingContext()
             active_viewer.turns = {}
@@ -1890,7 +1889,8 @@ function M.ask(question, ctx_override, fresh_topic)
     end
 
     if question == "" then return M.openToolbox() end
-    return openViewer(ctx_override):sendFollowup(question)
+    local viewer = openViewer(ctx_override)
+    return viewer and viewer:sendFollowup(question) or false
 end
 
 function M.close()
@@ -1898,7 +1898,8 @@ function M.close()
 end
 
 function M.prompt(ctx, initial)
-    local viewer = M.isViewerOpen() and active_viewer or openViewer(ctx)
+    local viewer = M.isViewerOpen() and active_viewer:isTopmostWindow() and active_viewer or openViewer(ctx)
+    if not viewer then return false end
     viewer:promptFollowupText(initial)
     return true
 end
@@ -2095,7 +2096,7 @@ local function moreTools(ctx)
                 if not f then showToast("还没有保存的读书笔记", 2.4, "○"); return end
                 local text = f:read("*a")
                 f:close()
-                UIManager:show(require("ui/widget/textviewer"):new{ title = "读书笔记", text = text })
+                ChoiceDialog.showText{ title = "读书笔记", text = text }
             end),
         },
     }

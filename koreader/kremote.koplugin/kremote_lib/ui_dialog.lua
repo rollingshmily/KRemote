@@ -21,6 +21,56 @@ local M = {}
 
 local PER_PAGE = 7
 
+function M.topWindow()
+    local stack = UIManager._window_stack or {}
+    for i = #stack, 1, -1 do
+        local widget = stack[i].widget
+        if widget and not widget.toast then return widget end
+    end
+end
+
+-- KOReader inserts a normal window below every modal, even if shown later.
+-- Stay on the parent's layer. Keep normal flows normal so native children
+-- (e.g. TextViewer's Find dialog) can open above them as well.
+function M.showWindow(widget)
+    local parent = M.topWindow()
+    if parent and parent.modal then widget.modal = true end
+    UIManager:show(widget)
+end
+
+-- A remote shortcut can start over an existing modal. TextViewer's own
+-- search input is always non-modal. Adapt only these instances, keeping
+-- KOReader's matching, scrolling and next-match handling.
+local function findInModal(viewer)
+    local editor
+    local function search(next_match)
+        viewer._find_next = next_match
+        viewer:findCallback(editor)
+    end
+    editor = require("ui/widget/inputdialog"):new{
+        title = "查找文字", input = viewer.search_value or "", modal = true,
+        buttons = {{
+            { text = "取消", id = "close", callback = function() UIManager:close(editor) end },
+            { text = "从头查找", callback = function() search(false) end },
+            { text = "查找下一个", is_enter_default = true, callback = function() search(true) end },
+        }},
+    }
+    if viewer.is_txt then
+        editor:addWidget(require("ui/widget/checkbutton"):new{
+            text = "区分大小写", parent = editor, checked = viewer.case_sensitive,
+            callback = function() viewer.case_sensitive = not viewer.case_sensitive end,
+        })
+    end
+    UIManager:show(editor)
+    editor:onShowKeyboard(true)
+end
+
+function M.showText(options)
+    local viewer = require("ui/widget/textviewer"):new(options)
+    M.showWindow(viewer)
+    if viewer.modal and viewer.findCallback then viewer.findDialog = findInModal end
+end
+
 local function rectOutside(pos, rect)
     if not pos or not rect or not rect.x or not rect.y or not rect.w or not rect.h or rect.w <= 0 or rect.h <= 0 then
         return false

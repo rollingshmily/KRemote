@@ -350,9 +350,16 @@ package.preload["ui/widget/scrollhtmlwidget"] = function()
 end
 package.preload["ui/widget/textboxwidget"] = function() return TextBoxWidget end
 package.preload["ui/widget/notification"] = function() return BaseWidget:extend() end
-package.preload["ui/widget/infomessage"] = function() return BaseWidget:extend() end
-package.preload["ui/widget/confirmbox"] = function() return BaseWidget:extend() end
-package.preload["ui/widget/textviewer"] = function() return BaseWidget:extend() end
+package.preload["ui/widget/infomessage"] = function() return BaseWidget:extend{modal=true} end
+package.preload["ui/widget/confirmbox"] = function() return BaseWidget:extend{modal=true} end
+package.preload["ui/widget/textviewer"] = function()
+    return BaseWidget:extend{
+        findCallback = function(self, editor)
+            self.search_value = editor:getInputText()
+            UIManager_obj:close(editor)
+        end,
+    }
+end
 package.preload["ui/widget/inputdialog"] = function()
     return BaseWidget:extend{
         init = function(self)
@@ -366,6 +373,14 @@ package.preload["ui/widget/inputdialog"] = function()
         getInputText = function(self) return self.input or "" end,
         onShowKeyboard = function() end,
         onCloseKeyboard = function() end,
+    }
+end
+package.preload["ui/widget/multiinputdialog"] = function()
+    return require("ui/widget/inputdialog"):extend{
+        init = function(self)
+            self[1] = {dimen={h=mock_screen_h - 650}}
+            self.dialog_frame = BaseWidget:new{dimen={h=850}}
+        end,
     }
 end
 package.preload["ui/event"] = function()
@@ -574,6 +589,32 @@ end
 local cells = collectTapCells(panel)
 cells["tab:voice"]:onTapKRemoteCell()
 check_eq(panel.active_tab, "voice", "switch to voice tab")
+do
+    local function editASR()
+        for page=1,panel._voice_total_pages do
+            panel.voice_page = page
+            panel:rebuildLayout()
+            local edit = collectTapCells(panel).edit_asr_params
+            if edit then
+                edit:onTapKRemoteCell()
+                return UIManager_obj:getNthTopWidget(1)
+            end
+        end
+    end
+    local form = editASR()
+    check(form and #form.fields == 3, "all ASR fields fit above the keyboard")
+    form.buttons[1][1].callback()
+    mock_screen_w, mock_screen_h = mock_screen_h, mock_screen_w
+    panel:rebuildLayout()
+    form = editASR()
+    check(form and #form.options == 3, "short screen offers one ASR field at a time")
+    form:activateOption(2)
+    local field = UIManager_obj:getNthTopWidget(1)
+    check_eq(field.title, "输入 ASR 接口 URL", "compact ASR editor opens above settings")
+    field.buttons[1][1].callback()
+    mock_screen_w, mock_screen_h = mock_screen_h, mock_screen_w
+    panel:rebuildLayout()
+end
 
 panel:paintTo(mock_bb, 0, 0)
 cells = collectTapCells(panel)
@@ -1339,7 +1380,7 @@ UIManager_obj:getNthTopWidget(1):close()
     AIChat.close()
     kr:onKRemoteAskText()
     local entry = top()
-    check(entry._kremote_ai_followup_viewer == UIManager_obj:getNthTopWidget(2), "keyboard question above modal answer")
+    check(entry._kremote_ai_followup_viewer == UIManager_obj:getNthTopWidget(2), "keyboard question above answer")
     check(entry.text_height or entry.use_available_height, "multiline space for editing questions")
     entry.input = "这个人是谁"
     entry.buttons[1][2].callback()
@@ -1364,7 +1405,79 @@ UIManager_obj:getNthTopWidget(1):close()
     UIManager_obj:close(keyboard)
     editing.buttons[1][1].callback()
     check(top() == viewer and viewer._followup_dlg == nil, "cancel follow-up returns to original answer")
+    local function toolbox()
+        viewer:openActionMenu()
+        top():activateOption(6)
+    end
+    toolbox()
+    top():activateOption(7)
+    top():activateOption(4)
+    local note = top()
+    check(note.title == "随手记" and UIManager_obj:getNthTopWidget(2) == viewer, "quick note above answer")
+    note.buttons[1][1].callback()
+    toolbox()
+    top():activateOption(7)
+    local old_open = io.open
+    io.open = function(path, ...)
+        if path == "/mnt/us/koreader/kremote_notes.md" then
+            return {read=function() return "测试笔记" end, close=function() end}
+        end
+        return old_open(path, ...)
+    end
+    top():activateOption(6)
+    io.open = old_open
+    check(top().title == "读书笔记" and not top().modal, "native note viewer can open its ordinary search dialog")
+    UIManager_obj:close(top())
+    toolbox()
+    top():activateOption(8)
+    local settings = top()
+    check(settings.active_tab == "ai" and not settings.modal, "settings above chat without forcing modal children")
+    backend.getLogs = function() return "测试日志" end
+    settings:onShowLogs()
+    check_eq(top().title, "KRemote 运行日志", "logs above nested settings")
+    UIManager_obj:close(top())
+    local count = #requests
+    viewer:sendFollowup("再讲讲")
+    settings:onTestAI()
+    check(#requests == count + 1 and top().toast and viewer.streaming, "busy probe preserves streaming answer")
+    VoiceInject.clearToast()
+    AIChat.onDaemonEvent{request_id=requests[#requests].request_id,state="done",content="继续回答"}
+    settings:onTestAI()
+    check(top() ~= settings and top() ~= viewer and not content():find("社会契约论"), "standalone probe above settings")
+    AIChat.onDaemonEvent{request_id=requests[#requests].request_id,state="done",content="连接成功"}
     AIChat.close()
+    check(top() == settings, "close probe to return to settings")
+    settings:onClose()
+    check(top() == viewer and viewer.turns[3].answer == "继续回答", "original conversation survives probe")
+    AIChat.prompt()
+    check(top()._kremote_ai_followup_viewer == viewer, "resume original conversation")
+    top().buttons[1][1].callback()
+    AIChat.close()
+    local modal, toast = {modal=true}, {toast=true}
+    UIManager_obj:show(modal)
+    UIManager_obj:show(toast)
+    kr:onKRemoteVoicePrompt()
+    check(top() == toast and UIManager_obj:getNthTopWidget(2).title == "随手记"
+        and UIManager_obj:getNthTopWidget(3) == modal, "remote quick note above modal but below toast")
+    UIManager_obj:close(toast)
+    top().buttons[1][1].callback()
+    kr:onKRemoteAskText()
+    check(top()._kremote_ai_followup_viewer == UIManager_obj:getNthTopWidget(2)
+        and UIManager_obj:getNthTopWidget(3) == modal, "editor and new chat both above modal parent")
+    top().buttons[1][1].callback()
+    check(top() == modal, "cancel returns to modal parent")
+    local nested = kr:openPanel("ai")
+    nested:onShowLogs()
+    local logs = top()
+    logs:findDialog()
+    check(top().modal and top().title == "查找文字" and UIManager_obj:getNthTopWidget(2) == logs,
+        "search editor above a modal text viewer")
+    top().input = "日志"
+    top().buttons[1][2].callback()
+    check(top() == logs and logs.search_value == "日志", "search uses native viewer results")
+    UIManager_obj:close(logs)
+    nested:onClose()
+    UIManager_obj:close(modal)
     reader.highlight.selected_text = {text="选中的原文",pos0="a",pos1="b"}
     dialogs.kremote_reading(reader.highlight, 1).callback()
     check(not reader.highlight.selected_text and #top().options==6, "selection retained after closing native menu")

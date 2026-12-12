@@ -18,7 +18,6 @@ local HorizontalSpan = require("ui/widget/horizontalspan")
 local InfoMessage = require("ui/widget/infomessage")
 local InputContainer = require("ui/widget/container/inputcontainer")
 local InputDialog = require("ui/widget/inputdialog")
-local TextViewer = require("ui/widget/textviewer")
 local UIManager = require("ui/uimanager")
 local VerticalGroup = require("ui/widget/verticalgroup")
 local VerticalSpan = require("ui/widget/verticalspan")
@@ -326,14 +325,8 @@ function PanelDialog:isBTFollowEnabled()
 end
 
 function PanelDialog:isTopmostWindow()
-    local stack = UIManager._window_stack or {}
-    for i = #stack, 1, -1 do
-        local w = stack[i] and stack[i].widget
-        if w and not w.toast then
-            return w == self
-        end
-    end
-    return true
+    local top = ChoiceDialog.topWindow()
+    return top == nil or top == self
 end
 
 function PanelDialog:reloadData()
@@ -671,7 +664,7 @@ function PanelDialog:promptInput(title, current, hint, on_save)
             },
         },
     }
-    UIManager:show(dlg)
+    ChoiceDialog.showWindow(dlg)
     dlg:onShowKeyboard()
 end
 
@@ -913,10 +906,10 @@ function PanelDialog:onSimulateVoice()
 end
 
 function PanelDialog:onShowLogs()
-    UIManager:show(TextViewer:new{
+    ChoiceDialog.showText{
         title = "KRemote 运行日志",
         text = self.backend:getLogs(),
-    })
+    }
 end
 
 function PanelDialog:onSwitchTab(next_tab)
@@ -1933,11 +1926,16 @@ function PanelDialog:buildVoiceCard(card_w, inner_w, card_pad_v, avail_h, compac
                             },
                         },
                     }
-                    UIManager:show(mdlg)
-                    if type(mdlg.onShowKeyboard) == "function" then
+                    -- MultiInputDialog centers the entire form in the space above
+                    -- the keyboard but does not scroll it when the form is taller.
+                    local available = mdlg[1] and mdlg[1].dimen and mdlg[1].dimen.h
+                    if available and mdlg.dialog_frame and mdlg.dialog_frame:getSize().h <= available then
+                        ChoiceDialog.showWindow(mdlg)
                         mdlg:onShowKeyboard()
+                        return
                     end
-                    return
+                    -- Fall back to editing one field at a time on short screens.
+                    if mdlg.free then mdlg:free() end
                 end
 
                 ChoiceDialog.show{
@@ -2276,7 +2274,7 @@ function PanelDialog:openAIProfileForm(initial, edit_profile_idx)
                     }
                     editor.vgroup:resetLayout()
                 end
-                UIManager:show(editor)
+                ChoiceDialog.showWindow(editor)
                 editor:onShowKeyboard()
             end,
         }
