@@ -1,0 +1,67 @@
+-- KRemote 墨水屏高对比视觉规范与度量令牌（借鉴 Weink & KProxy 设计语言）
+--
+-- 所有像素尺寸通过 Theme.dp(v) -> Screen:scaleBySize(v) 缩放；
+-- 字体字号直接传入 Font:getFace(..., sp)（Font:getFace 内部已处理 DPI，切勿二次缩放）。
+
+local Blitbuffer = require("ffi/blitbuffer")
+local Device = require("device")
+local Font = require("ui/font")
+
+local Screen = Device.screen
+
+local Theme = {}
+
+Theme.METRICS = {
+    margin = 18,
+    card_pad_h = 16,
+    card_pad_v = 14,
+    gutter = 10,
+    row_h = 52,
+    ctrl_h = 36,
+    btn_h = 34,
+    hero_btn_w = 122,
+    hero_btn_h = 44,
+    hairline = 1,
+}
+
+Theme.RADIUS = {
+    card = 8,
+    modal = 12,
+    control = 6,
+    pill = 17,
+}
+
+Theme.color = {
+    paper = Blitbuffer.COLOR_WHITE,
+    ink = Blitbuffer.COLOR_BLACK,
+    ink_soft = (Blitbuffer.Color8 and Blitbuffer.Color8(0x52)) or Blitbuffer.COLOR_DARK_GRAY,
+    muted = Blitbuffer.COLOR_DARK_GRAY,
+    faint = Blitbuffer.COLOR_GRAY,
+    hair = Blitbuffer.COLOR_LIGHT_GRAY,
+    tint = (Blitbuffer.Color8 and Blitbuffer.Color8(0xEC)) or Blitbuffer.COLOR_LIGHT_GRAY,
+    focus = (Blitbuffer.Color8 and Blitbuffer.Color8(0xE0)) or Blitbuffer.COLOR_LIGHT_GRAY,
+}
+
+function Theme.dp(v)
+    return Screen:scaleBySize(v)
+end
+
+function Theme.screenWidth()
+    return Screen:getWidth()
+end
+
+function Theme.screenHeight()
+    return Screen:getHeight()
+end
+
+function Theme.face(sp, style)
+    if style == "editorial" then
+        local ok, face = pcall(Font.getFace, Font, "NotoSerif-Regular.ttf", sp)
+        if ok and face then
+            return face
+        end
+    end
+    return Font:getFace("cfont", sp)
+end
+
+return Theme

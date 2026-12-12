@@ -1,0 +1,432 @@
+-- Copyright (c) 2026 rollingshmily
+-- SPDX-License-Identifier: AGPL-3.0-only
+
+local ConfirmBox = require("ui/widget/confirmbox")
+local DataStorage = require("datastorage")
+local Dispatcher = require("dispatcher")
+local InfoMessage = require("ui/widget/infomessage")
+local LuaSettings = require("luasettings")
+local UIManager = require("ui/uimanager")
+local WidgetContainer = require("ui/widget/container/widgetcontainer")
+local logger = require("logger")
+
+local AIChat = require("kremote_lib/ai_chat")
+local Backend = require("kremote_lib/backend")
+local CursorNav = require("kremote_lib/cursor_nav")
+local EventServer = require("kremote_lib/event_server")
+local PanelDialog = require("kremote_lib/panel_dialog")
+local UINav = require("kremote_lib/ui_nav")
+local VoiceInject = require("kremote_lib/voice_inject")
+
+local function registerMenuOrderEntry(module_name)
+    local ok, order = pcall(require, module_name)
+    if not ok or type(order) ~= "table" or type(order.tools) ~= "table" then
+        return
+    end
+    for _, item in ipairs(order.tools) do
+        if item == "kremote" then
+            return
+        end
+    end
+    order.tools[#order.tools + 1] = "kremote"
+end
+
+registerMenuOrderEntry("ui/elements/filemanager_menu_order")
+registerMenuOrderEntry("ui/elements/reader_menu_order")
+
+local function getNetworkMgr()
+    local ok, mgr = pcall(require, "ui/network/manager")
+    if ok and type(mgr) == "table" then
+        return mgr
+    end
+    return nil
+end
+
+local KRemote = WidgetContainer:extend{
+    name = "kremote",
+    is_doc_only = false,
+}
+
+local DEFAULT_PREFS = {
+    stop_on_exit = true,
+    bt_follow_service = true,
+    ui_nav_enabled = true,
+    ui_nav_numbers = false,
+    no_input_mode = "ai_chat",
+    voice_commands = true,
+    ai_font_size = 21,
+    prefs_version = 2,
+}
+
+local initial_bt_off_synced = false
+
+function KRemote:loadSettings()
+    if self.settings then
+        return
+    end
+    local path = DataStorage:getSettingsDir() .. "/kremote.lua"
+    self.settings = LuaSettings:open(path)
+    local changed = false
+    if (tonumber(self.settings:readSetting("prefs_version")) or 1) < 2 then
+        if self.settings:readSetting("no_input_mode") == "quick_note" or self.settings:readSetting("no_input_mode") == nil then
+            self.settings:saveSetting("no_input_mode", "ai_chat")
+        end
+        self.settings:saveSetting("prefs_version", 2)
+        changed = true
+    end
+    for k, v in pairs(DEFAULT_PREFS) do
+        if self.settings:readSetting(k) == nil then
+            self.settings:saveSetting(k, v)
+            changed = true
+        end
+    end
+    if changed then
+        self.settings:flush()
+    end
+end
+
+function KRemote:getPref(key)
+    self:loadSettings()
+    return self.settings:readSetting(key)
+end
+
+function KRemote:setPref(key, val)
+    self:loadSettings()
+    self.settings:saveSetting(key, val)
+    self.settings:flush()
+end
+
+function KRemote:getInjectPrefs()
+    return {
+        no_input_mode = self:getPref("no_input_mode") or "ai_chat",
+        voice_commands = self:getPref("voice_commands") ~= false,
+    }
+end
+
+function KRemote:init()
+    self:loadSettings()
+    UINav.setEnabled(self:getPref("ui_nav_enabled") ~= false)
+    UINav.setShowTargetNumbers(self:getPref("ui_nav_numbers") == true)
+    if logger and type(logger.info) == "function" then
+        logger.info("KRemote: initialized", Backend.VERSION, "ui_nav=", tostring(UINav.isEnabled()))
+    end
+    if not self.backend then
+        self.backend = Backend:new()
+    end
+    AIChat.setup{
+        backend = self.backend,
+        show_toast = VoiceInject.showToast,
+        append_note_file = VoiceInject.appendNoteFile,
+        get_pref = function(k) return self:getPref(k) end,
+        set_pref = function(k, v) self:setPref(k, v) end,
+    }
+
+    if self.backend:isDaemonRunningFast() then
+        if type(self.backend.needsBinaryUpgrade) == "function" and self.backend:needsBinaryUpgrade() then
+            logger.dbg("KRemote: upgrading running daemon binary in /tmp/kremote_run")
+            pcall(function() self.backend:restartDaemon() end)
+        end
+        EventServer.start(function() return self:getInjectPrefs() end)
+    elseif not initial_bt_off_synced and self:getPref("bt_follow_service") ~= false then
+        -- 未开启 KRemote 时随服务联动关闭 Kindle 原生蓝牙（仅首次冷启动在后台异步执行，零界面卡顿、不影响 Wi-Fi）
+        initial_bt_off_synced = true
+        if type(self.backend.powerOffBTAsync) == "function" then
+            pcall(self.backend.powerOffBTAsync, self.backend)
+        end
+    end
+
+    self:onDispatcherRegisterActions()
+    if self.ui and self.ui.menu and self.ui.menu.registerToMainMenu then
+        self.ui.menu:registerToMainMenu(self)
+    end
+end
+
+function KRemote:onDispatcherRegisterActions()
+    Dispatcher:registerAction("kremote_open_panel", {
+        category = "none",
+        event = "KRemoteOpenPanel",
+        title = "KRemote：打开控制面板",
+        general = true,
+    })
+    Dispatcher:registerAction("kremote_toggle", {
+        category = "none",
+        event = "KRemoteToggle",
+        title = "KRemote：一键开关蓝牙遥控服务",
+        general = true,
+    })
+    Dispatcher:registerAction("kremote_toggle_cursor", {
+        category = "none",
+        event = "KRemoteToggleCursor",
+        title = "KRemote：开关遥控光标选词",
+        reader = true,
+    })
+    Dispatcher:registerAction("kremote_next_highlight", {
+        category = "none",
+        event = "KRemoteNextHighlight",
+        title = "KRemote：本页下一条想法 / 划线 / AI百科（循环）",
+        reader = true,
+    })
+    Dispatcher:registerAction("kremote_prev_highlight", {
+        category = "none",
+        event = "KRemotePrevHighlight",
+        title = "KRemote：本页上一条想法 / 划线 / AI百科（循环）",
+        reader = true,
+    })
+    Dispatcher:registerAction("kremote_inspect_highlight", {
+        category = "none",
+        event = "KRemoteInspectHighlight",
+        title = "KRemote：打开当前聚焦想法 / AI百科弹窗",
+        reader = true,
+    })
+    Dispatcher:registerAction("kremote_voice_ai", {
+        category = "none",
+        event = "KRemoteVoiceAI",
+        title = "KRemote：打开阅读 AI 工具箱 / 对话",
+        general = true,
+    })
+    Dispatcher:registerAction("kremote_ai_explain_page", {
+        category = "none",
+        event = "KRemoteAIExplainPage",
+        title = "KRemote：AI 总结与解读当前页",
+        reader = true,
+    })
+    Dispatcher:registerAction("kremote_ai_recap", {
+        category = "none",
+        event = "KRemoteAIRecap",
+        title = "KRemote：AI 防剧透前情提要",
+        reader = true,
+    })
+    Dispatcher:registerAction("kremote_ai_xray", {
+        category = "none",
+        event = "KRemoteAIXRay",
+        title = "KRemote：AI 书籍透视 (X-Ray)",
+        reader = true,
+    })
+    Dispatcher:registerAction("kremote_ai_annotations", {
+        category = "none",
+        event = "KRemoteAIAnnotations",
+        title = "KRemote：AI 复盘本书划线与想法",
+        reader = true,
+    })
+    Dispatcher:registerAction("kremote_voice_prompt", {
+        category = "none",
+        event = "KRemoteVoicePrompt",
+        title = "KRemote：打开语音速记窗口",
+        general = true,
+    })
+end
+
+function KRemote:ensureWifiReady(on_ready)
+    local mgr = getNetworkMgr()
+    if not mgr or type(mgr.isConnected) ~= "function" then
+        if on_ready then on_ready() end
+        return true
+    end
+    local ok_check, connected = pcall(mgr.isConnected, mgr)
+    if not ok_check or connected then
+        if on_ready then on_ready() end
+        return true
+    end
+    UIManager:show(ConfirmBox:new{
+        text = "检测到 Kindle 当前未连接 Wi-Fi。\n\nKRemote 需要通过 Wi-Fi 访问网络，是否现在开启 Wi-Fi？",
+        ok_text = "打开 Wi-Fi 并继续",
+        cancel_text = "取消",
+        ok_callback = function()
+            if type(mgr.turnOnWifiAndWaitForConnection) == "function" then
+                mgr:turnOnWifiAndWaitForConnection(function()
+                    if on_ready then on_ready() end
+                end)
+            else
+                UIManager:show(InfoMessage:new{ text = "请在系统顶部网络菜单手动开启 Wi-Fi。", timeout = 3 })
+            end
+        end,
+    })
+    return false
+end
+
+function KRemote:addToMainMenu(menu_items)
+    menu_items.kremote = {
+        text = "KRemote",
+        text_func = function()
+            if self.backend and self.backend:isDaemonRunningFast() then
+                return "KRemote（运行中 · 遥控语音）"
+            end
+            return "KRemote 遥控语音"
+        end,
+        sorting_hint = "tools",
+        callback = function()
+            self:openPanel()
+        end,
+    }
+end
+
+function KRemote:openPanel()
+    if self._active_panel and not self._active_panel.closed then
+        UIManager:close(self._active_panel)
+    end
+    local ok, panel_or_err = xpcall(function()
+        local panel = PanelDialog:new{
+            plugin = self,
+            backend = self.backend,
+        }
+        self._active_panel = panel
+        UIManager:show(panel)
+        return panel
+    end, debug.traceback)
+    if not ok then
+        logger.warn("KRemote: failed to open panel:", panel_or_err)
+        UIManager:show(InfoMessage:new{
+            text = "KRemote 面板加载异常:\n" .. tostring(panel_or_err):match("[^\n]+"),
+            timeout = 5,
+        })
+        return nil
+    end
+    return panel_or_err
+end
+
+function KRemote:startEventServer()
+    local ev_ok = EventServer.start(function() return self:getInjectPrefs() end)
+    if not ev_ok and type(UIManager.scheduleIn) == "function" then
+        UIManager:scheduleIn(0.6, function()
+            if self.backend and self.backend:isDaemonRunningFast() and not EventServer.isRunning() then
+                EventServer.start(function() return self:getInjectPrefs() end)
+            end
+        end)
+    end
+end
+
+function KRemote:startService(quiet)
+    -- 先启动后台守护进程（内部会先等前一次退出的旧进程完全释放资源），再监听 8766，
+    -- 彻底避免 io.popen 子进程继承 8766 监听套接字导致重启服务时 address already in use！
+    local ok, out = self.backend:startDaemon()
+    if ok then
+        self:startEventServer()
+        if not quiet then
+            VoiceInject.showToast("KRemote 蓝牙服务已启动", 2, "✓")
+        end
+    else
+        EventServer.stop()
+        if not quiet then
+            UIManager:show(InfoMessage:new{ text = "KRemote 启动失败:\n" .. tostring(out), timeout = 4 })
+        end
+    end
+    return ok, out
+end
+
+function KRemote:stopService(quiet)
+    -- 先释放 8766 监听套接字，再停后台守护进程，避免后台收尾子壳继承 8766 端口
+    EventServer.stop()
+    self.backend:stopDaemon()
+    if not quiet then
+        local bt_follow = self:getPref("bt_follow_service") ~= false
+        VoiceInject.showToast(
+            bt_follow and "KRemote 已停止（蓝牙已随服务关闭）" or "KRemote 已停止（原生蓝牙已恢复）",
+            2, "○")
+    end
+end
+
+function KRemote:onKRemoteOpenPanel()
+    self:openPanel()
+    return true
+end
+
+function KRemote:onKRemoteToggle()
+    if self.backend:isDaemonRunningFast() then
+        self:stopService(false)
+    else
+        self:startService(false)
+    end
+    return true
+end
+
+function KRemote:onKRemoteVoicePrompt()
+    VoiceInject.openQuickNoteDialog("")
+    return true
+end
+
+function KRemote:onKRemoteVoiceAI()
+    AIChat.ask("")
+    return true
+end
+
+function KRemote:onKRemoteAIExplainPage()
+    AIChat.explainCurrentPage()
+    return true
+end
+
+function KRemote:onKRemoteAIRecap()
+    AIChat.bookRecap()
+    return true
+end
+
+function KRemote:onKRemoteAIXRay()
+    AIChat.bookXRay()
+    return true
+end
+
+function KRemote:onKRemoteAIAnnotations()
+    AIChat.analyzeHighlights()
+    return true
+end
+
+function KRemote:onKRemoteToggleCursor()
+    CursorNav.toggleCursor()
+    return true
+end
+
+function KRemote:onKRemoteNextHighlight()
+    CursorNav.stepHighlight(1)
+    return true
+end
+
+function KRemote:onKRemotePrevHighlight()
+    CursorNav.stepHighlight(-1)
+    return true
+end
+
+function KRemote:onKRemoteInspectHighlight()
+    CursorNav.inspectFocusedHighlight()
+    return true
+end
+
+-- 注意：切换书籍/退出阅读器时会调用 onCloseWidget，此处绝不能停掉后台蓝牙与 EventServer
+function KRemote:onCloseWidget()
+    CursorNav.exit(true)
+    UINav.clearPointer()
+    if self.settings then
+        self.settings:flush()
+    end
+    if self._active_panel and not self._active_panel.closed then
+        UIManager:close(self._active_panel)
+    end
+    self._active_panel = nil
+end
+
+function KRemote:onSuspend()
+    -- Release standby lock during Kindle cover-close / power-button sleep so device suspends cleanly.
+    if EventServer.isRunning() then
+        self._resume_event_server = true
+        EventServer.stop()
+    end
+end
+
+function KRemote:onResume()
+    if (self._resume_event_server or (self.backend and self.backend:isDaemonRunningFast())) and not EventServer.isRunning() then
+        self._resume_event_server = nil
+        self:startEventServer()
+    end
+end
+
+function KRemote:onExit()
+    if self.settings then
+        self.settings:flush()
+    end
+    EventServer.stop()
+    if self:getPref("stop_on_exit") ~= false then
+        if self.backend and self.backend:isDaemonRunningFast() then
+            self.backend:stopDaemon()
+        end
+    end
+end
+
+return KRemote

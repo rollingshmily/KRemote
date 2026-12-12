@@ -1,0 +1,567 @@
+local http = require("socket.http")
+local ltn12 = require("ltn12")
+
+local ok_ds, DataStorage = pcall(require, "datastorage")
+if not ok_ds then DataStorage = nil end
+
+local ok_lfs, lfs = pcall(require, "libs/libkoreader-lfs")
+if not ok_lfs then
+    ok_lfs, lfs = pcall(require, "lfs")
+    if not ok_lfs then lfs = nil end
+end
+
+local ok_json, json = pcall(require, "rapidjson")
+if not ok_json then
+    ok_json, json = pcall(require, "json")
+    if not ok_json then
+        json = nil
+    end
+end
+
+local Backend = {}
+Backend.__index = Backend
+
+Backend.VERSION = "v0.6.5"
+Backend.API_BASE = "http://127.0.0.1:8765"
+Backend.DEFAULT_PID_FILE = "/tmp/kremote_run/kremote.pid"
+
+local function detectPluginDir()
+    local source = debug.getinfo(1, "S").source or ""
+    if source:sub(1, 1) == "@" then
+        local path = source:sub(2)
+        local dir = path:match("^(.*)/kremote_lib/[^/]+$")
+        if dir and dir ~= "" then
+            return dir
+        end
+    end
+    return "/mnt/us/koreader/plugins/kremote.koplugin"
+end
+
+local function shellQuote(s)
+    return "'" .. tostring(s or ""):gsub("'", "'\\''") .. "'"
+end
+
+local function readFile(path)
+    local f = io.open(path, "rb")
+    if not f then
+        return nil
+    end
+    local s = f:read("*a")
+    f:close()
+    return s
+end
+
+local function fileExists(path)
+    if not path or path == "" then
+        return false
+    end
+    local f = io.open(path, "rb")
+    if f then
+        f:close()
+        return true
+    end
+    return false
+end
+
+local function ensureDir(dir)
+    if not dir or dir == "" then
+        return false
+    end
+    if lfs and type(lfs.attributes) == "function" then
+        if lfs.attributes(dir, "mode") == "directory" then
+            return true
+        end
+        if type(lfs.mkdir) == "function" then
+            -- 逐级创建，兼容父目录尚未存在的情况
+            local cur = dir:sub(1, 1) == "/" and "/" or ""
+            for seg in dir:gmatch("[^/]+") do
+                cur = (cur == "" or cur == "/") and (cur .. seg) or (cur .. "/" .. seg)
+                if lfs.attributes(cur, "mode") ~= "directory" then
+                    pcall(lfs.mkdir, cur)
+                end
+            end
+            if lfs.attributes(dir, "mode") == "directory" then
+                return true
+            end
+        end
+    end
+    local ok = os.execute("mkdir -p " .. shellQuote(dir) .. " >/dev/null 2>&1")
+    return ok == true or ok == 0
+end
+
+local function isLegacyPluginRuntimeDir(dir)
+    if type(dir) ~= "string" or dir == "" then
+        return false
+    end
+    return dir:gsub("\\", "/"):find("kremote%.koplugin/runtime", 1) ~= nil
+end
+
+local function detectDataDir(plugin_dir)
+    if DataStorage and type(DataStorage.getSettingsDir) == "function" then
+        local ok, sdir = pcall(DataStorage.getSettingsDir, DataStorage)
+        if ok and type(sdir) == "string" and sdir ~= "" then
+            return sdir:gsub("/+$", "") .. "/kremote"
+        end
+    end
+    if type(plugin_dir) == "string" and plugin_dir ~= "" then
+        local ko_root = plugin_dir:gsub("/+$", ""):match("^(.*)/plugins/[^/]+$")
+        if ko_root and ko_root ~= "" then
+            return ko_root .. "/settings/kremote"
+        end
+    end
+    return "/mnt/us/koreader/settings/kremote"
+end
+
+local function writeFile(path, content)
+    local parent = type(path) == "string" and path:match("^(.*)/[^/]+$") or nil
+    if parent and parent ~= "" then
+        ensureDir(parent)
+    end
+    local tmp = path .. ".tmp"
+    local f, err = io.open(tmp, "wb")
+    if not f then
+        -- 兜底直接写目标文件
+        local f2, err2 = io.open(path, "wb")
+        if not f2 then
+            return false, err2 or err
+        end
+        f2:write(content)
+        f2:close()
+        return true
+    end
+    f:write(content)
+    f:close()
+    local ok_ren = os.rename(tmp, path)
+    if not ok_ren then
+        os.remove(tmp)
+        local f2, err2 = io.open(path, "wb")
+        if not f2 then
+            return false, err2 or "重命名配置文件失败"
+        end
+        f2:write(content)
+        f2:close()
+    end
+    return true
+end
+
+-- 将旧版存放在插件内部 runtime/ 下的用户数据无损按字节迁移到外置 settings/kremote/
+-- （幂等、绝不覆盖外置目录已有更新数据、不改写 JSON 数组格式；旧 data_dir 字段由 Go LoadConfig 与 Lua loadLocalConfig 自动修正）
+local function migrateLegacyData(legacy_dir, data_dir)
+    if not legacy_dir or not data_dir or legacy_dir == data_dir then
+        return false
+    end
+    local migrated_any = false
+    local files = { "config.json", "pairing_keys.json", "gatt_cache.json", "kremote.log" }
+    for _, fname in ipairs(files) do
+        local src = legacy_dir .. "/" .. fname
+        local dst = data_dir .. "/" .. fname
+        if not fileExists(dst) and fileExists(src) then
+            local raw = readFile(src)
+            if raw and raw ~= "" then
+                ensureDir(data_dir)
+                if writeFile(dst, raw) then
+                    migrated_any = true
+                end
+            end
+        end
+    end
+    return migrated_any
+end
+
+-- KOReader's rapidjson decodes JSON `null` into `rapidjson.null` (lightuserdata),
+-- which is truthy in Lua and crashes `#`, `ipairs`, and `..` concatenation.
+-- Recursively strip any userdata/cdata/json.null into plain Lua `nil`.
+local function cleanJsonValue(v)
+    local tv = type(v)
+    if tv == "userdata" or tv == "cdata" or (json and json.null ~= nil and v == json.null) then
+        return nil
+    end
+    if tv == "table" then
+        for k, child in pairs(v) do
+            local cleaned = cleanJsonValue(child)
+            if cleaned == nil then
+                v[k] = nil
+            else
+                v[k] = cleaned
+            end
+        end
+    end
+    return v
+end
+
+local function safeJsonDecode(raw)
+    if not json or type(json.decode) ~= "function" or type(raw) ~= "string" or raw == "" then
+        return false, nil
+    end
+    local ok, val = pcall(json.decode, raw)
+    if not ok then
+        return false, nil
+    end
+    return true, cleanJsonValue(val)
+end
+
+Backend.cleanJsonValue = cleanJsonValue
+Backend.safeJsonDecode = safeJsonDecode
+
+function Backend.maskKey(key)
+    if type(key) ~= "string" or key == "" then
+        return ""
+    end
+    if #key <= 8 then
+        return string.rep("•", #key)
+    end
+    return key:sub(1, 5) .. "••••" .. key:sub(-4)
+end
+
+function Backend:new(opts)
+    opts = opts or {}
+    local dir = opts.plugin_dir or detectPluginDir()
+    local data_dir = opts.data_dir or detectDataDir(dir)
+    local legacy_runtime_dir = dir .. "/runtime"
+    ensureDir(data_dir)
+    migrateLegacyData(legacy_runtime_dir, data_dir)
+    return setmetatable({
+        plugin_dir = dir,
+        data_dir = data_dir,
+        legacy_runtime_dir = legacy_runtime_dir,
+        ctl_script = dir .. "/runtime/kremote_ctl.sh",
+        src_bin_path = dir .. "/runtime/bin/kremote",
+        run_bin_path = "/tmp/kremote_run/kremote",
+        config_path = data_dir .. "/config.json",
+        legacy_config_path = legacy_runtime_dir .. "/config.json",
+        default_config_path = legacy_runtime_dir .. "/config.default.json",
+        log_path = "/tmp/kremote_run/kremote.log",
+        err_log_path = "/tmp/kremote_run/kremote.err.log",
+        persisted_log_path = data_dir .. "/kremote.log",
+        legacy_log_path = legacy_runtime_dir .. "/kremote.log",
+        pid_file = Backend.DEFAULT_PID_FILE,
+    }, Backend)
+end
+
+local function fileSize(path)
+    if not path then
+        return nil
+    end
+    local f = io.open(path, "rb")
+    if not f then
+        return nil
+    end
+    local sz = f:seek("end")
+    f:close()
+    return sz
+end
+
+function Backend:needsBinaryUpgrade()
+    local src_sz = fileSize(self.src_bin_path)
+    local run_sz = fileSize(self.run_bin_path)
+    if src_sz ~= nil and run_sz ~= nil and src_sz ~= run_sz then
+        return true
+    end
+    local st = self:getStatus()
+    if type(st) == "table" and type(st.version) == "string" and st.version ~= "" and st.version ~= Backend.VERSION then
+        return true
+    end
+    return false
+end
+
+-- Never pass a GitHub token on the command line. The updater reads its own
+-- optional, repository-scoped token from the external settings directory.
+function Backend:updateCommand(mode, release)
+    release = release or {}
+    return table.concat({
+        'tmp=$(mktemp /tmp/kremote-update.XXXXXX) || exit 1;',
+        [[trap 'rm -f "$tmp"' EXIT;]],
+        'cp', shellQuote(self.src_bin_path), '"$tmp" && chmod 700 "$tmp" && "$tmp"',
+        '--update', shellQuote(mode), '--plugin-dir', shellQuote(self.plugin_dir),
+        '--config', shellQuote(self.config_path), '--target', shellQuote(release.version or ""),
+        '--digest', shellQuote(release.digest or ""),
+    }, " ")
+end
+
+function Backend:runCtl(cmd)
+    local env_prefix = "KREMOTE_DATA_DIR=" .. shellQuote(self.data_dir)
+        .. " KREMOTE_CONFIG=" .. shellQuote(self.config_path) .. " "
+    local full = env_prefix .. "sh " .. shellQuote(self.ctl_script) .. " " .. shellQuote(cmd) .. " 2>&1"
+    local handle = io.popen(full)
+    if not handle then
+        return false, "无法执行控制脚本"
+    end
+    local out = handle:read("*a") or ""
+    local ok, _, code = handle:close()
+    local success = (ok == true or ok == 0 or code == 0)
+    return success, (out:gsub("%s+$", ""))
+end
+
+-- 零子进程开销快速判断守护进程是否在运行（用于 KOReader 顶部菜单动态文本）
+function Backend:isDaemonRunningFast()
+    local pid_raw = readFile(self.pid_file)
+    if pid_raw then
+        local pid = pid_raw:match("^(%d+)")
+        if pid then
+            local cmdline = readFile("/proc/" .. pid .. "/cmdline")
+            if cmdline and cmdline:find("kremote", 1, true) then
+                return true, pid
+            end
+            -- On non-Linux (e.g. macOS headless test), /proc may not exist; fall back if pid_file exists
+            if not cmdline and not readFile("/proc/uptime") then
+                return self:isDaemonRunning()
+            end
+        end
+    end
+    return false, nil
+end
+
+function Backend:isDaemonRunning()
+    local ok, out = self:runCtl("status")
+    return ok and out:match("^running") ~= nil, out
+end
+
+function Backend:startDaemon()
+    return self:runCtl("start")
+end
+
+function Backend:stopDaemon()
+    return self:runCtl("stop")
+end
+
+function Backend:restartDaemon()
+    return self:runCtl("restart")
+end
+
+function Backend:powerOffBTAsync()
+    return self:runCtl("bt-off")
+end
+
+function Backend:restoreStockBTAsync()
+    return self:runCtl("bt-restore")
+end
+
+function Backend:checkBT()
+    local ok, out = self:runCtl("check-bt")
+    local parsed = nil
+    if out ~= "" then
+        local dec_ok, val = safeJsonDecode(out)
+        if dec_ok and type(val) == "table" then
+            parsed = val
+        end
+    end
+    return ok, out, parsed
+end
+
+local function pcall_http_request(req)
+    local ok, r1, r2 = pcall(http.request, req)
+    if not ok then
+        return nil, tostring(r1)
+    end
+    return r1, r2
+end
+
+function Backend:request(method, path, body_tbl, timeout_sec)
+    if not json then
+        return nil, "JSON 模块不可用"
+    end
+    local prev_timeout = http.TIMEOUT
+    local t = tonumber(timeout_sec) or Backend.MAX_UI_TIMEOUT
+    if t > Backend.MAX_UI_TIMEOUT then
+        t = Backend.MAX_UI_TIMEOUT
+    end
+    http.TIMEOUT = t
+
+    local resp_chunks = {}
+    local req_body = nil
+    local headers = {}
+    if body_tbl ~= nil then
+        req_body = json.encode(body_tbl)
+        headers["Content-Type"] = "application/json"
+        headers["Content-Length"] = tostring(#req_body)
+    end
+
+    local source = req_body and ltn12.source.string(req_body) or nil
+    local ok, status_code = pcall_http_request{
+        url = self.API_BASE .. path,
+        method = method,
+        headers = headers,
+        source = source,
+        sink = ltn12.sink.table(resp_chunks),
+    }
+    http.TIMEOUT = prev_timeout
+
+    if not ok then
+        return nil, tostring(status_code or "连接守护进程失败")
+    end
+    local raw = table.concat(resp_chunks)
+    local dec_ok, parsed = safeJsonDecode(raw)
+    if not dec_ok or type(parsed) ~= "table" then
+        return nil, "响应解析失败 (HTTP " .. tostring(status_code) .. ")"
+    end
+    if tonumber(status_code) and tonumber(status_code) >= 400 then
+        local err_msg = type(parsed.error) == "string" and parsed.error or ("HTTP " .. tostring(status_code))
+        return parsed, err_msg
+    end
+    return parsed, nil
+end
+
+-- KOReader is single-threaded: every HTTP call below runs on the UI thread, so all timeouts are
+-- clamped well under one second. Long Bluetooth / ASR operations use `?async=1` (daemon returns
+-- immediately) and the panel polls GET /status for busy_task / task_message / scan_results.
+Backend.MAX_UI_TIMEOUT = 0.6
+
+function Backend:getStatus()
+    return self:request("GET", "/status", nil, 0.35)
+end
+
+function Backend:scan(duration_ms)
+    return self:request("POST", "/scan?async=1", { duration_ms = duration_ms or 5000 }, 0.6)
+end
+
+function Backend:pair(address, addr_type, name)
+    return self:request("POST", "/pair?async=1", {
+        address = address,
+        addr_type = addr_type or 0,
+        name = name or "",
+    }, 0.6)
+end
+
+function Backend:connect(address, addr_type)
+    return self:request("POST", "/connect?async=1", {
+        address = address or "",
+        addr_type = addr_type or 0,
+    }, 0.6)
+end
+
+function Backend:disconnect()
+    return self:request("POST", "/disconnect?async=1", {}, 0.6)
+end
+
+function Backend:forget(address)
+    return self:request("POST", "/forget?async=1", { address = address or "" }, 0.6)
+end
+
+function Backend:cancelTask()
+    return self:request("POST", "/cancel", {}, 0.6)
+end
+
+function Backend:loadLocalConfig()
+    local raw = readFile(self.config_path)
+        or (self.legacy_config_path and readFile(self.legacy_config_path))
+        or readFile(self.default_config_path)
+    if raw then
+        local ok, parsed = safeJsonDecode(raw)
+        if ok and type(parsed) == "table" then
+            if not parsed.data_dir or parsed.data_dir == "" or isLegacyPluginRuntimeDir(parsed.data_dir) then
+                parsed.data_dir = self.data_dir
+            end
+            return parsed
+        end
+    end
+    return {
+        voice_mode = "smart_toggle",
+        voice_gain_db = 6.0,
+        asr = {
+            preset = "siliconflow",
+            endpoint = "https://api.siliconflow.cn/v1/audio/transcriptions",
+            api_key = "",
+            model = "FunAudioLLM/SenseVoiceSmall",
+            language = "zh",
+            prompt = "",
+            proxy_url = "",
+        },
+        ai = {
+            preset = "siliconflow",
+            handler = "openai",
+            endpoint = "https://api.siliconflow.cn/v1/chat/completions",
+            api_key = "",
+            model = "Qwen/Qwen2.5-7B-Instruct",
+            proxy_url = "",
+            temperature = 0.7,
+            max_tokens = 4096,
+            stream = true,
+            profiles = {},
+        },
+        key_map = {},
+    }
+end
+
+function Backend:saveLocalConfig(cfg)
+    if not json then
+        return false, "JSON 模块不可用"
+    end
+    if type(cfg) == "table" and self.data_dir and self.data_dir ~= "" then
+        if not cfg.data_dir or cfg.data_dir == "" or isLegacyPluginRuntimeDir(cfg.data_dir) then
+            cfg.data_dir = self.data_dir
+        end
+    end
+    local encoded = json.encode(cfg)
+    return writeFile(self.config_path, encoded)
+end
+
+function Backend:getConfig()
+    local cfg, err = self:request("GET", "/config", nil, 0.4)
+    if cfg then
+        return cfg, nil
+    end
+    return self:loadLocalConfig(), err
+end
+
+function Backend:saveConfig(cfg)
+    local running = self:isDaemonRunningFast()
+    if running then
+        local res, err = self:request("POST", "/config", cfg, 0.6)
+        if res then
+            return res, nil
+        end
+        return nil, err
+    end
+    local ok, err = self:saveLocalConfig(cfg)
+    if ok then
+        return { ok = true, config = cfg }, nil
+    end
+    return nil, err
+end
+
+function Backend:testASR()
+    return self:request("POST", "/test/asr?async=1", {}, 0.6)
+end
+
+function Backend:testAI()
+    return self:request("POST", "/test/ai?async=1", {}, 0.6)
+end
+
+function Backend:simulateKey(button, gesture)
+    return self:request("POST", "/simulate/key?async=1", { button = button, gesture = gesture or "click" }, 0.6)
+end
+
+function Backend:simulateVoice(text)
+    return self:request("POST", "/simulate/voice?async=1", { text = text }, 0.6)
+end
+
+function Backend:startAIChat(req_tbl)
+    return self:request("POST", "/ai/chat", req_tbl or {}, 0.6)
+end
+
+function Backend:cancelAIChat()
+    return self:request("POST", "/ai/cancel", {}, 0.5)
+end
+
+function Backend:getAIStatus()
+    return self:request("GET", "/ai/status", nil, 0.35)
+end
+
+function Backend:getLogs()
+    local data, err = self:request("GET", "/logs", nil, 0.5)
+    if data and type(data.lines) == "table" then
+        return table.concat(data.lines, "\n")
+    end
+    for _, p in ipairs({ self.log_path, self.err_log_path, self.persisted_log_path, self.legacy_log_path }) do
+        local content = p and readFile(p) or nil
+        if content and content ~= "" then
+            if #content > 8000 then
+                content = content:sub(-8000)
+            end
+            return content
+        end
+    end
+    return err or "暂无运行日志"
+end
+
+return Backend

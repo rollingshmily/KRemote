@@ -1,0 +1,20 @@
+.DS_Store
+Kindle_KRemote_KOReader_v*.zip
+koreader/kremote.koplugin/runtime/bin/kremote
+*.log
+/tmp/
+# Local settings, device captures and private handoffs
+config.json
+pairing_keys.json
+gatt_cache.json
+github.token
+*.wav
+*.pcm
+*.adpcm
+.env
+.env.*
+*.pem
+*.key
+docs/*交接*.md
+*.zip.sha256
+__pycache__/

@@ -1,0 +1,50 @@
+name: KRemote 中文发版
+on:
+  push:
+    branches: [main]
+    paths: ['koreader/kremote.koplugin/_meta.lua']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+concurrency:
+  group: kremote-release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version: stable
+          cache: false
+      - name: 准备测试环境
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y luajit
+      - name: 校验版本、测试并构建 Kindle 安装包
+        run: |
+          python3 scripts/release.py notes > "$RUNNER_TEMP/notes.md"
+          sh build.sh
+          echo "TAG=v$(python3 scripts/release.py)" >> "$GITHUB_ENV"
+      - name: 创建标签并发布中文说明和校验文件
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          zip="Kindle_KRemote_KOReader_${TAG}.zip"
+          sha256sum -c "$zip.sha256"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "版本 $TAG 已存在，拒绝覆盖。如需发版请更新版本号。"
+            exit 1
+          fi
+          printf '\n[对应版本源码](https://github.com/%s/tree/%s) · [AGPL-3.0](https://github.com/%s/blob/%s/LICENSE)\n' \
+            "$GITHUB_REPOSITORY" "$GITHUB_SHA" "$GITHUB_REPOSITORY" "$GITHUB_SHA" >> "$RUNNER_TEMP/notes.md"
+          gh release create "$TAG" "$zip" "$zip.sha256" --target "$GITHUB_SHA" \
+            --title "KRemote $TAG" --notes-file "$RUNNER_TEMP/notes.md"

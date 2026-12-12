@@ -1,0 +1,169 @@
+package daemon
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"kremote/internal/llm"
+)
+
+func TestAIChatAsyncStreamAndDispatcherPush(t *testing.T) {
+	llmSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		flusher, _ := w.(http.Flusher)
+		for _, piece := range []string{"核心观点：", "自由与秩序。"} {
+			_, _ = fmt.Fprintf(w, "data: {\"choices\":[{\"delta\":{\"content\":%q}}]}\n\n", piece)
+			if flusher != nil {
+				flusher.Flush()
+			}
+		}
+		_, _ = fmt.Fprint(w, "data: [DONE]\n\n")
+	}))
+	defer llmSrv.Close()
+
+	koEvents := make(chan string, 16)
+	koSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var buf bytes.Buffer
+		_, _ = buf.ReadFrom(r.Body)
+		select {
+		case koEvents <- r.Method + " " + r.URL.Path + " " + buf.String():
+		default:
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("OK"))
+	}))
+	defer koSrv.Close()
+
+	koAddr := strings.TrimPrefix(koSrv.URL, "http://")
+	cfg := DefaultConfig(t.TempDir())
+	cfg.KOReaderAddr = koAddr
+	cfg.KeyMap["ok:long"] = `DispatcherJSON:{"ai_xray":true}`
+	d := NewDaemon("v0.2.0-test", "", cfg)
+	go d.koWorker()
+	defer close(d.stopReconnCh)
+
+	apiSrv := httptest.NewServer(d.buildHTTPHandler())
+	defer apiSrv.Close()
+
+	// 1. Verify Dispatcher spec uses POST /koreader/dispatcher without slash-splitting corruption
+	if err := d.TriggerMappedAction("ok", "long"); err != nil {
+		t.Fatalf("TriggerMappedAction DispatcherJSON failed: %v", err)
+	}
+	select {
+	case ev := <-koEvents:
+		if !strings.HasPrefix(ev, "POST /koreader/dispatcher ") || !strings.Contains(ev, `ai_xray`) {
+			t.Fatalf("unexpected dispatcher packet: %s", ev)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for dispatcher packet")
+	}
+
+	// 2. Verify POST /ai/chat returns immediately and pushes final done event to KOReader
+	reqBody, _ := json.Marshal(AIChatHTTPRequest{
+		RequestID: "req-42",
+		Endpoint:  llmSrv.URL,
+		APIKey:    "sk-test",
+		Model:     "gemini-3.8-flash",
+		Messages:  []llm.Message{{Role: "user", Content: "总结本章"}},
+	})
+	resp, err := http.Post(apiSrv.URL+"/ai/chat", "application/json", bytes.NewReader(reqBody))
+	if err != nil {
+		t.Fatalf("POST /ai/chat failed: %v", err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d", resp.StatusCode)
+	}
+
+	deadline := time.Now().Add(3 * time.Second)
+	var sawDonePush bool
+	for time.Now().Before(deadline) {
+		select {
+		case ev := <-koEvents:
+			if strings.HasPrefix(ev, "POST /koreader/ai/event ") && strings.Contains(ev, `"state":"done"`) && strings.Contains(ev, "核心观点：自由与秩序。") {
+				sawDonePush = true
+			}
+		case <-time.After(40 * time.Millisecond):
+		}
+		if sawDonePush && d.GetAIStatus().State == "done" {
+			break
+		}
+	}
+	if !sawDonePush || d.GetAIStatus().Content != "核心观点：自由与秩序。" {
+		t.Fatalf("AI chat did not complete cleanly: sawDone=%v status=%+v", sawDonePush, d.GetAIStatus())
+	}
+}
+
+func TestConfigV2KeyMapMigration(t *testing.T) {
+	legacyJSON := `{
+		"key_map": {
+			"down:click": "GotoViewRel/1",
+			"up:click": "GotoViewRel/-1",
+			"mute:click": "FullRefresh",
+			"input:click": "KRemoteVoicePrompt"
+		}
+	}`
+	var cfg Config
+	if err := json.Unmarshal([]byte(legacyJSON), &cfg); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	cfg = cfg.WithDefaults(t.TempDir())
+	if cfg.KeyMap["input:click"] != "KRemoteToggleCursor" || cfg.KeyMap["mute:click"] != "KRemoteNextHighlight" || cfg.KeyMap["mute:long"] != "KRemotePrevHighlight" || cfg.KeyMap["down:click"] != "KRemoteNextHighlight" || cfg.KeyMap["up:click"] != "KRemotePrevHighlight" || cfg.KeyMapVersion != 4 {
+		t.Fatalf("v1->v4 migration failed: %+v (ver=%d)", cfg.KeyMap, cfg.KeyMapVersion)
+	}
+
+	// v2 -> v4: old defaults upgrade cleanly to KRemoteNextHighlight / KRemotePrevHighlight
+	v2JSON := `{
+		"key_map_version": 2,
+		"key_map": {
+			"down:click": "GotoViewRel/1",
+			"up:click": "GotoViewRel/-1",
+			"mute:click": "KRemoteNextHighlight",
+			"mute:long": "KRemoteInspectHighlight"
+		}
+	}`
+	var cfgV2 Config
+	if err := json.Unmarshal([]byte(v2JSON), &cfgV2); err != nil {
+		t.Fatalf("unmarshal v2: %v", err)
+	}
+	cfgV2 = cfgV2.WithDefaults(t.TempDir())
+	if cfgV2.KeyMap["mute:long"] != "KRemotePrevHighlight" || cfgV2.KeyMap["down:click"] != "KRemoteNextHighlight" || cfgV2.KeyMap["up:click"] != "KRemotePrevHighlight" || cfgV2.KeyMapVersion != 4 {
+		t.Fatalf("v2->v4 migration failed: %+v (ver=%d)", cfgV2.KeyMap, cfgV2.KeyMapVersion)
+	}
+
+	// v3 -> v4: custom user bindings on down:click / mute:long must NEVER be overwritten
+	customV3JSON := `{
+		"key_map_version": 3,
+		"key_map": {
+			"down:click": "ShowToc",
+			"up:click": "GotoViewRel/-1",
+			"mute:click": "KRemoteNextHighlight",
+			"mute:long": "FullRefresh"
+		}
+	}`
+	var cfgCustom Config
+	if err := json.Unmarshal([]byte(customV3JSON), &cfgCustom); err != nil {
+		t.Fatalf("unmarshal custom v3: %v", err)
+	}
+	cfgCustom = cfgCustom.WithDefaults(t.TempDir())
+	if cfgCustom.KeyMap["down:click"] != "ShowToc" || cfgCustom.KeyMap["up:click"] != "KRemotePrevHighlight" || cfgCustom.KeyMap["mute:long"] != "FullRefresh" || cfgCustom.KeyMapVersion != 4 {
+		t.Fatalf("custom down:click/mute:long must be preserved while default up:click upgrades: %+v (ver=%d)", cfgCustom.KeyMap, cfgCustom.KeyMapVersion)
+	}
+
+	// Verify AI ProfileList tolerates Lua rapidjson "{}" empty table and never marshals nil as "null"
+	luaCfgJSON := `{"ai":{"preset":"siliconflow","profiles":{}}}`
+	var cfg2 Config
+	if err := json.Unmarshal([]byte(luaCfgJSON), &cfg2); err != nil {
+		t.Fatalf("unmarshal Lua empty table profiles failed: %v", err)
+	}
+	rawOut, err := json.Marshal(cfg2.WithDefaults(t.TempDir()))
+	if err != nil || !strings.Contains(string(rawOut), `"profiles":[]`) {
+		t.Fatalf("expected profiles:[], got %s (err=%v)", string(rawOut), err)
+	}
+}
