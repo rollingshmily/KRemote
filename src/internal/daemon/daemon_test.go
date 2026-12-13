@@ -9,6 +9,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -490,6 +491,30 @@ func TestDaemonEndToEndG9N9NToASRToKOReader(t *testing.T) {
 		}
 	case <-ctx.Done():
 		t.Fatalf("timed out waiting for simulated voice text")
+	}
+}
+
+func TestDefaultKeyMapMatchesPlugin(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("..", "..", "..", "koreader", "kremote.koplugin", "runtime", "config.default.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var packaged Config
+	if err := json.Unmarshal(data, &packaged); err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	fresh, err := LoadConfig(filepath.Join(dir, "config.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(fresh.KeyMap) != 20 || fresh.KeyMap["netflix:click"] != "ShowToc" || packaged.KeyMapVersion != fresh.KeyMapVersion || !maps.Equal(fresh.KeyMap, packaged.KeyMap) {
+		t.Fatalf("inconsistent default maps: daemon %v, plugin %v", fresh.KeyMap, packaged.KeyMap)
+	}
+	existing := KeyMapDict{"home:click": "ToggleNightMode", "input:click": "KRemoteToggleCursor"}
+	saved := Config{KeyMapVersion: 4, KeyMap: maps.Clone(existing)}
+	if got := saved.WithDefaults(dir).KeyMap; !maps.Equal(got, existing) {
+		t.Fatalf("upgrade changed custom or unbound keys: %v", got)
 	}
 }
 

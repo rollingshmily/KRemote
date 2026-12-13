@@ -20,7 +20,7 @@ import (
 	"kremote/internal/update"
 )
 
-var Version = "v0.8.0"
+var Version = "v0.8.1"
 
 func main() {
 	aiStdio := flag.Bool("ai-stdio", false, "Run a single reading AI request over standard input/output")

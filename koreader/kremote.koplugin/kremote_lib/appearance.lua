@@ -43,7 +43,7 @@ local function readable(path, bytes)
     if path:sub(1, 1) ~= "/" then
         local ok, lfs = pcall(require, "libs/libkoreader-lfs")
         if not ok or not lfs.currentdir then return end
-        path = lfs.currentdir() .. "/" .. path
+        path = lfs.currentdir() .. "/" .. path:gsub("^%./", "")
     end
     return path
 end
@@ -55,8 +55,23 @@ local function downloaded(item)
     return readable(dir .. "/" .. item.file, item.size)
 end
 
+-- The reader's family list merges files of different weights. Resolve an
+-- explicit file only if it is still in KOReader's own index, never from an
+-- unchecked preferences path. Existing family-name preferences stay valid.
+local function indexedFace(key)
+    local path = key:match("^file:(.+)$")
+    local list = package.loaded.fontlist
+    local faces = path and list and list.fontinfo and list.fontinfo[path]
+    local info = faces and faces[1]
+    if info and info.index == 0 then return path, info end
+end
+
 local function localFace(cre, name)
     if type(name) ~= "string" or name == "" then return end
+    if name:sub(1,5) == "file:" then
+        local path = indexedFace(name)
+        return readable(path)
+    end
     if cre then
         local ok, path, index = pcall(cre.getFontFaceFilenameAndFaceIndex, name)
         -- The HTML renderer cannot address non-first collection faces.
@@ -87,41 +102,80 @@ function M.readingFace(choice)
     return localFace(cre, choice) or localFace(cre, book) or localFace(cre, default)
 end
 
+local function hasHan(text)
+    return text and text:find("[\228-\233][\128-\191][\128-\191]")
+end
+
 local function label(name)
-    return by_name[name] and by_name[name].label or name
+    local path, info = indexedFace(name)
+    if not path then return by_name[name] and by_name[name].label or name end
+    local stem = path:match("([^/]+)%.[^.]+$") or info.name
+    -- Keep the names people see in their own fonts folder, including weight.
+    if hasHan(stem) then return stem end
+    if stem == "LXGWWenKai-Regular" then return "霞鹜文楷（常规）" end
+    if stem == "LXGWWenKai-Medium" then return "霞鹜文楷（中等）" end
+    if stem == "NotoSansCJKsc-Regular" then return "Noto 黑体（简中）" end
+    local item = by_name[info.name]
+    if item and path:sub(-#item.file) == item.file then return item.label end
+    local names = info.names or {}
+    local zh = names["zh-cn"] or names.zh or names["zh-hans"] or names["zh-tw"] or {}
+    if hasHan(zh[4]) then return zh[4] end
+    if hasHan(zh[1]) then return zh[1] end
+    return stem
 end
 
 local function openPicker(plugin, key, title, default)
     local cre = engine()
-    local names, seen = {}, {}
-    local function add(name)
-        if seen[name] then return end
+    local rows, by_path = {}, {}
+    local function add(name, group, text)
         local path = localFace(cre, name)
-        if path then
-            names[#names+1] = name
-            seen[name] = path
+        if not path or by_path[path] then return end
+        local row = { name=name, text=text or label(name), path=path, group=group }
+        rows[#rows+1] = row
+        by_path[path] = row
+    end
+    local fonts = package.loaded.fontlist
+    local dir = (fonts and fonts.fontdir or "./fonts") .. "/"
+    for path, faces in pairs(fonts and fonts.fontinfo or {}) do
+        local info = faces[1]
+        local kindle = path:find("^/mnt/us/fonts/")
+        local ko = path:sub(1, #dir) == dir
+        if info and info.index == 0 and (kindle or ko) then
+            local id = "file:" .. path
+            local text = label(id)
+            -- Keep user files distinct without expanding the whole bundled
+            -- fallback collection into separate bold and italic rows.
+            if kindle or hasHan(text) or not path:sub(#dir+1):find("/") then
+                add(id, kindle and 1 or 2, text)
+            end
         end
+    end
+    for _, item in ipairs(catalog) do
+        add(item.name, downloaded(item) and 2 or 3)
     end
     if cre and cre.getFontFaces then
         local ok, list = pcall(cre.getFontFaces)
-        if ok then for _, name in ipairs(list) do add(name) end end
+        if ok then for _, name in ipairs(list) do add(name, 3) end end
     end
-    for _, item in ipairs(catalog) do add(item.name) end
-    table.sort(names)
-    local choice = plugin:getPref(key) or ""
+    table.sort(rows, function(a, b)
+        if a.group ~= b.group then return a.group < b.group end
+        return a.name < b.name
+    end)
+    local current = by_path[localFace(cre, plugin:getPref(key))]
     local options = {}
-    local function option(name, text)
+    local function option(row)
         options[#options+1] = {
-            text = text, sample_font = seen[name],
-            active = name == choice or (name == "" and not seen[choice]),
+            text = row and row.text or default,
+            sample_font = row and row.path,
+            active = row == current,
             callback = function()
-                plugin:changeAppearance(key, name)
+                plugin:changeAppearance(key, row and row.name or "")
                 M.show(plugin)
             end,
         }
     end
-    option("", default)
-    for _, name in ipairs(names) do option(name, label(name)) end
+    option(nil)
+    for _, row in ipairs(rows) do option(row) end
     Dialog.show{ title=title, subtitle="只影响 KRemote，保留原来的字号", options=options,
         cancel_text="返回", on_cancel=function() M.show(plugin) end }
 end

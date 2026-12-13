@@ -40,17 +40,19 @@
     "left:click": "GotoViewRel/-1",
     "volume_down:click": "DecreaseFlIntensity/1",
     "volume_up:click": "IncreaseFlIntensity/1",
-    "volume_down:long": "DecreaseFontSize/1",
-    "volume_up:long": "IncreaseFontSize/1",
+    "volume_down:long": "DispatcherJSON:{\"decrease_frontlight_warmth\":1}",
+    "volume_up:long": "DispatcherJSON:{\"increase_frontlight_warmth\":1}",
     "ok:click": "ShowMenu",
     "ok:long": "FullRefresh",
     "back:click": "Back",
-    "home:click": "ToggleNightMode",
+    "home:click": "Dispatcher:toggle_frontlight",
     "youtube:click": "ToggleBookmark",
     "netflix:click": "ShowToc",
-    "mute:click": "KRemoteNextHighlight",
-    "mute:long": "KRemotePrevHighlight",
-    "input:click": "KRemoteToggleCursor",
-    "input:long": "KRemoteVoiceAI"
+    "mute:click": "ShowToc",
+    "mute:long": "Dispatcher:book_description",
+    "input:click": "Dispatcher:toggle_bookmark",
+    "input:long": "Screenshot",
+    "power:click": "ShowMenu",
+    "power:long": "RequestSuspend"
   }
 }

@@ -6,5 +6,5 @@ return {
     author = "rollingshmily",
     license = "AGPL-3.0-only",
     copyright = "© 2026 rollingshmily",
-    version = "0.8.0",
+    version = "0.8.1",
 }

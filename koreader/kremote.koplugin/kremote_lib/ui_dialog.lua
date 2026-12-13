@@ -309,8 +309,16 @@ local function rowButton(width, option, focused, callback)
     local prefix = active and "◉  " or (focused and "▸  " or "○  ")
     -- Resolve only the visible page, so large local font collections stay cheap.
     local sample_face = Theme.fileFace(option.sample_font, 15)
+    -- Check the actual face before shaping, otherwise a fallback makes
+    -- unrelated Latin-only fonts look like identical Chinese fonts.
+    local sample_text = "山水之间 Aa"
+    local ft = sample_face and sample_face.ftsize
+    if ft and ft.hasGlyph and not (ft:hasGlyph(0x5C71) and ft:hasGlyph(0x6C34)
+            and ft:hasGlyph(0x4E4B) and ft:hasGlyph(0x95F4)) then
+        sample_text = "Aa 123"
+    end
     local sample = sample_face and TextWidget:new{
-        text = "山水之间 Aa", face = sample_face, fgcolor = fg, max_width = math.floor(width * 0.34),
+        text = sample_text, face = sample_face, fgcolor = fg, max_width = math.floor(width * 0.34),
     }
     local inset = Theme.dp(12)
     local trailing = sample and sample:getSize().w + inset or 0

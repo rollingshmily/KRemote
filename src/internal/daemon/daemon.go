@@ -279,7 +279,7 @@ type Daemon struct {
 
 func NewDaemon(version, configPath string, cfg Config) *Daemon {
 	if version == "" {
-		version = "v0.8.0"
+		version = "v0.8.1"
 	}
 	cfg = cfg.WithDefaults(filepath.Dir(configPath))
 	logPath, mirrorPath := resolveLogPaths(cfg.DataDir)

@@ -1536,6 +1536,48 @@ do
     top():close()
     check(plugin:getPref("ai_font_face") == "" and top() == open_ai_viewer and open_ai_viewer.turns == turns,
         "following the reader again keeps the conversation")
+    do
+        local original_open, original_list = io.open, package.loaded.fontlist
+        local regular = "/mnt/us/fonts/LXGWWenKai-Regular.ttf"
+        local medium = "/mnt/us/fonts/LXGWWenKai-Medium.ttf"
+        local song = "/mnt/us/fonts/京华老宋体.ttf"
+        local black = "/mnt/us/fonts/simhei.ttf"
+        local files = {
+            [regular]={{name="LXGW WenKai", index=0}},
+            [medium]={{name="LXGW WenKai", index=0}},
+            [song]={{name="JHLaoSongTi J", index=0}},
+            [black]={{name="SimHei", index=0, names={["zh-cn"]={[1]="黑体"}}}},
+        }
+        package.loaded.fontlist = { fontinfo=files, fontdir="./fonts" }
+        io.open = function(path, mode)
+            if files[path] and mode == "rb" then return original_open(PLUGIN_DIR .. "/main.lua", mode) end
+            return original_open(path, mode)
+        end
+        cre.getFontFaces = function() return {"My Font","JHLaoSongTi J","LXGW WenKai"} end
+        cre.getFontFaceFilenameAndFaceIndex = function(name)
+            return ({["My Font"]=PLUGIN_DIR .. "/main.lua", ["JHLaoSongTi J"]=song, ["LXGW WenKai"]=regular})[name], 0
+        end
+        plugin:openAppearance()
+        top():activateOption(1)
+        local opts = top().options
+        check(#opts == 6 and opts[6].text=="My Font", "list each user file once before system fonts")
+        check(opts[2].sample_font==medium and opts[3].sample_font==regular, "preview the exact weight")
+        check(opts[4].text=="黑体" and opts[5].text=="京华老宋体", "prefer localized names and recognizable filenames")
+        top():activateOption(2)
+        check_eq(Theme.interface_font, medium, "select a weight missing from the CRE family list")
+        plugin:changeAppearance("ai_font_face", "LXGW WenKai")
+        top():activateOption(2)
+        check(top().options[3].active, "match a saved family preference to its file")
+        top():activateOption(3)
+        check(open_ai_viewer._css_cache:find(regular,1,true) and Theme.interface_font==medium, "same family can use different weights")
+        files[medium] = nil
+        require("kremote_lib/appearance").setInterface(plugin:getPref("ui_font_face"))
+        check(not Theme.interface_font, "removed weight falls back without guessing a different file")
+        plugin:changeAppearance("ui_font_face","")
+        plugin:changeAppearance("ai_font_face","")
+        top():close()
+        io.open, package.loaded.fontlist = original_open, original_list
+    end
     if open_ai_viewer.font_size ~= initial_size then open_ai_viewer:adjustFontSize(initial_size - open_ai_viewer.font_size) end
     mock_backend.updateCommand = cmd
     package.loaded["document/credocument"], package.loaded["ui/trapper"] = old_cre, old_trap

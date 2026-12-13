@@ -70,15 +70,29 @@ function Theme.screenHeight()
 end
 
 -- A plugin-local face. Never mutate KOReader's shared fontmap or fallbacks.
+-- Older KOReader builds prepend ./fonts/ even to an absolute path.
+local function uiFontPath(path)
+    local list = package.loaded.fontlist
+    if path and list and list.fontdir == "./fonts" then
+        local lfs = package.loaded["libs/libkoreader-lfs"]
+        local cwd = lfs and lfs.currentdir and lfs.currentdir()
+        if cwd then
+            local prefix = cwd .. "/fonts/"
+            if path:sub(1,#prefix) == prefix then return path:sub(#prefix+1) end
+        end
+    end
+    return path
+end
+
 function Theme.fileFace(path, sp)
     if path then
-        local ok, face = pcall(Font.getFace, Font, path, sp)
+        local ok, face = pcall(Font.getFace, Font, uiFontPath(path), sp)
         if ok then return face end
     end
 end
 
 function Theme.setInterfaceFont(path)
-    Theme.interface_font = Theme.fileFace(path, 14) and path or nil
+    Theme.interface_font = Theme.fileFace(path, 14) and uiFontPath(path) or nil
 end
 
 function Theme.face(sp, style)
