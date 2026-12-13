@@ -37,6 +37,29 @@ KRemote 也能让 Chromecast 遥控器变成 Kindle 的翻页器。把 Kindle �
 
 之前给 AI Assistant 绑过提问、X-Ray 或前情提要手势？停用它并重启 KOReader 后，KRemote 会接着用这些手势。模型和密钥仍以 KRemote 的设置为准。
 
+### 换字体
+
+点 KRemote 主面板顶部的「外观」，或从「阅读 AI → 更多工具 → 外观」进入。
+
+- **界面字体**用于主面板、按键说明、菜单和弹窗，默认跟随 KOReader。
+- **AI 正文字体**默认跟随阅读字体，可以单独换字体和调字号。两项设置互不影响，也不会改变书籍排版。
+- **下载开源字体**里可以按需下载以下八款字体。文泉驿微米黑按 Apache 2.0 许可提供，其余七款采用 SIL OFL 1.1。KRemote 会校验字体和许可文件，直接保存到 `koreader/fonts/`，不覆盖同名文件。
+
+| 字体 | 下载量（约） |
+| --- | ---: |
+| [霞鹜文楷](https://github.com/lxgw/LxgwWenKai/releases/tag/v1.530) | 26 MB |
+| [Noto 宋体（简中）](https://github.com/notofonts/noto-cjk/releases/tag/Serif2.003) | 25 MB |
+| [朱雀仿宋（预览版）](https://github.com/TrionesType/zhuque/releases/tag/v0.212) | 6 MB |
+| [霞鹜文楷屏幕阅读版](https://github.com/lxgw/LxgwWenKai-Screen/releases/tag/v1.530) | 26 MB |
+| [思源黑体（简中）](https://github.com/adobe-fonts/source-han-sans) | 17 MB |
+| [文泉驿微米黑](https://packages.debian.org/sid/fonts-wqy-microhei) | 2.4 MB |
+| [得意黑（Smiley Sans，斜体）](https://github.com/atelier-anchor/smiley-sans/releases/tag/v2.0.1) | 6 MB |
+| [更纱黑体 UI SC（简体中文，常规字重）](https://github.com/be5invis/Sarasa-Gothic/releases/tag/v1.0.44) | 12 MB |
+
+下载后，回到「外观」选择要用在哪儿。若 KOReader 的书籍字体列表尚未显示新字体，重启 KOReader 即可。选用的字体被移除后，KRemote 会回到默认字体。
+
+**想用其他字体？** 可以去厂商官网获取[阿里巴巴普惠体](https://www.alibabafonts.com/)、[OPPO Sans](https://www.coloros.com/article/A00000074/) 或 [HarmonyOS Sans](https://developer.huawei.com/consumer/cn/design/resource/)。请先查看随包许可。把解压后的常规字重文件（`.ttf` 或 `.otf`）放进 `koreader/fonts/`，重启 KOReader，再到「外观」选择已识别的字体。KRemote 不分发这三款字体。
+
 ## 连上遥控器，试试翻页
 
 1. **让 Kindle 找到遥控器。** 在 KOReader 顶部菜单打开「工具 → KRemote 遥控语音」，点「启动服务」。同时按住遥控器上的**返回键和主页键**约 3 秒，等指示灯闪烁，再点屏幕上的「扫描配对」。

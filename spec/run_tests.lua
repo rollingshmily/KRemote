@@ -518,6 +518,7 @@ for _, sc in ipairs(screens) do
         check(pixel_count > 0, "expected 1-bit Weink halftone pixels painted")
 
         local cells = collectTapCells(panel)
+        check(cells.appearance and cells.appearance._painted, "appearance accessible on " .. tab)
         if tab == "keys" then
             check(cells["remote_key:power"]._painted, "remote diagram reaches bottom power button")
             local face = mock_bb.last_image
@@ -635,6 +636,7 @@ check_eq(panel.active_tab, "ai", "switch to standalone AI tab")
 panel:paintTo(mock_bb, 0, 0)
 cells = collectTapCells(panel)
 check(cells["ai_add_channel"] ~= nil, "ai_add_channel button present on AI tab")
+
 
 cells["tab:keys"]:onTapKRemoteCell()
 check_eq(panel.active_tab, "keys", "switch to keys tab")
@@ -1311,6 +1313,40 @@ AIChat.onDaemonEvent({
 })
 
 local open_ai_viewer = UIManager_obj:getNthTopWidget(1)
+-- Exercise the reader's short-edge scaling without requiring any external font files.
+do
+    local screen = require("device").screen
+    local old_w, old_h, old_scale = mock_screen_w, mock_screen_h, mock_scale
+    local old_scale_by_size = screen.scaleBySize
+    local reader, cre = package.loaded["apps/reader/readerui"], package.loaded["document/credocument"]
+    local font = { font_face = "Unavailable" }
+    package.loaded["apps/reader/readerui"] = { instance = { document = {}, font = font } }
+    package.loaded["document/credocument"] = { engineInit = function()
+        return { getFontFaceFilenameAndFaceIndex = function(name)
+            if name == "Custom" then return PLUGIN_DIR .. "/_meta.lua", 0 end
+        end }
+    end }
+    screen.scaleBySize = function(_, n) return math.ceil(n * mock_scale) end
+    local Viewer = getmetatable(open_ai_viewer)
+    for _, dims in ipairs({ {600,800}, {758,1024}, {1072,1448}, {1272,1696}, {1696,1272} }) do
+        mock_screen_w, mock_screen_h = dims[1], dims[2]
+        mock_scale = math.min(mock_screen_w, mock_screen_h) / 600
+        local v = Viewer:new{ font_size = 21, turns = { { question = "问", answer = "答" } } }
+        local render = html_renders[#html_renders]
+        check(render.css:find("Noto Sans CJK SC", 1, true) and not render.css:find("@font-face", 1, true),
+            "missing book font uses the CJK fallback chain")
+        check_eq(render.font_size, math.ceil(21 * mock_scale), "AI text scales once with the screen")
+        local ems = v._body_box.width / render.font_size
+        check(ems >= 24 and ems <= 27, "AI line width stays consistent at " .. mock_screen_w .. "x" .. mock_screen_h)
+    end
+    font.font_face = "Custom"
+    local custom = Viewer:new{ font_size = 23 }
+    check(custom._css_cache:find(PLUGIN_DIR .. "/_meta.lua", 1, true), "available book font takes priority")
+    check_eq(html_renders[#html_renders].font_size, math.ceil(23 * mock_scale), "custom AI size is respected")
+    package.loaded["apps/reader/readerui"], package.loaded["document/credocument"] = reader, cre
+    screen.scaleBySize = old_scale_by_size
+    mock_screen_w, mock_screen_h, mock_scale = old_w, old_h, old_scale
+end
 -- Verify v0.2.3 unified ScrollHtmlWidget typography across Waiting -> Streaming -> Done (zero font/size switching!)
 local n_renders_before = #html_renders
 open_ai_viewer:promptFollowupText()
@@ -1380,9 +1416,130 @@ check_eq(done_render.font_size, waiting_render.font_size,
     "completed phase keeps exact same pixel font size as waiting & streaming phases")
 check(done_render.css:find("h1, h2", 1, true) ~= nil and done_render.css:find("1.10em", 1, true) ~= nil,
     "unified CSS caps heading sizes harmoniously")
-check(done_render.css:find("color: #333333;", 1, true) and not done_render.css:find("#000", 1, true),
-    "AI Markdown uses charcoal text and gray rules")
+for _, render in ipairs({ streaming_render, done_render }) do
+    check(render.css:match("body%s*{[^}]*color:%s*#000000;"), "AI answer text stays black while streaming and after completion")
+    check(render.css:match("blockquote%s*{[^}]*color:%s*#525252;"), "quoted text stays gray")
+    check(render.css:match("%.kr%-wait%s*{[^}]*color:%s*#666666;"), "waiting hints stay gray")
+end
+do
+    local html = require("ui/widget/scrollhtmlwidget")
+    local new = html.new
+    html.new = function() error("simulate unavailable HTML rendering") end
+    local viewer = setmetatable({
+        turns = { { answer = "测试正文" } }, view_turn_idx = 1, _body_box = open_ai_viewer._body_box,
+    }, { __index = open_ai_viewer })
+    check_eq(viewer:makeAnswerBody().fgcolor, 0x00, "plain-text fallback keeps answer black")
+    viewer.streaming, viewer.streaming_text = true, ""
+    check_eq(viewer:makeAnswerBody().fgcolor, 0x33, "plain-text fallback keeps waiting caption gray")
+    html.new = new
+end
 check(#html_renders >= n_renders_before + 3, "all three phases rendered through unified HTML pipeline")
+
+-- Interface and reading choices are independent, including during downloads.
+do
+    local old_cre, old_trap = package.loaded["document/credocument"], package.loaded["ui/trapper"]
+    local installed, calls = false, 0
+    local function top() return UIManager_obj:getNthTopWidget(1) end
+    local cre = {
+        getFontFaces = function() return { "My Font", "Unavailable" } end,
+        getFontFaceFilenameAndFaceIndex = function(name)
+            if installed and name == "LXGW WenKai" then return PLUGIN_DIR .. "/_meta.lua", 0 end
+            if installed and name == "WenQuanYi Micro Hei" then
+                return PLUGIN_DIR .. "/kremote_lib/appearance.lua", 0
+            end
+            if installed and name == "Sarasa UI SC" then return PLUGIN_DIR .. "/kremote_lib/ui_theme.lua", 0 end
+            if name == "My Font" then return PLUGIN_DIR .. "/main.lua", 0 end
+        end,
+    }
+    package.loaded["document/credocument"] = { engineInit = function() return cre end }
+    local cmd = mock_backend.updateCommand
+    mock_backend.updateCommand = function(_, mode, opts) return mode .. "/" .. opts.version end
+    package.loaded["ui/trapper"] = {
+        wrap = function(_, f) f() end,
+        dismissablePopen = function(_, mode, progress)
+            check(mode == "font/wenkai" and top() == progress and progress.busy, "font transfer uses a dedicated command")
+            calls = calls + 1
+            return true, "result"
+        end,
+    }
+    local initial_size, turns = open_ai_viewer.font_size, open_ai_viewer.turns
+    local Theme = require("kremote_lib/ui_theme")
+    plugin:openAppearance()
+    check(top().title == "外观" and #top().options == 4, "one global appearance menu")
+    top():activateOption(1)
+    check_eq(#top().options, 2, "picker lists follow mode and installed fonts only")
+    top():activateOption(2)
+    check(Theme.interface_font == PLUGIN_DIR .. "/main.lua" and plugin:getPref("ai_font_face") == "",
+        "interface choice leaves the reading preference alone")
+    top():activateOption(2)
+    top():activateOption(2)
+    check(open_ai_viewer._css_cache:find("/main.lua", 1, true), "selected local face applies to the open answer")
+    top():activateOption(1)
+    top():activateOption(1)
+    check(not Theme.interface_font and plugin:getPref("ai_font_face")=="My Font", "reset UI independently")
+    top():activateOption(3)
+    top():activateOption(8)
+    check_eq(plugin:getPref("ai_font_size"), 23, "font sheet changes the existing size preference")
+    top():activateOption(4)
+    check(#top().options == 8 and top().subtitle:find("koreader/fonts/",1,true), "standard font destination")
+    for i, label in ipairs({"霞鹜文楷屏幕阅读版", "思源黑体", "文泉驿微米黑", "得意黑", "更纱黑体 UI SC（常规）"}) do
+        check(top().options[3+i].text:find(label, 1, true), "download option for " .. label)
+    end
+    top():activateOption(6)
+    check(top().detail:find("Apache 2.0", 1, true) and top().text:find("2.4 MB",1,true), "Micro Hei license and archive size")
+    top():onDismissChoice()
+    plugin:openAppearance()
+    top():activateOption(4)
+    top():activateOption(7)
+    check(top().detail:find("OFL 1.1",1,true) and top().title:find("斜体",1,true), "Smiley is one oblique face")
+    top():onDismissChoice()
+    plugin:openAppearance()
+    top():activateOption(4)
+    top():activateOption(8)
+    check(top().detail:find("OFL 1.1",1,true) and top().text:find("12 MB",1,true), "Sarasa regular download size and license")
+    top():onDismissChoice()
+    plugin:openAppearance()
+    top():activateOption(4)
+    top():activateOption(1)
+    check(calls == 0 and top().detail:find("OFL 1.1", 1, true), "show the license before requesting a download")
+    top():onDismissChoice()
+    check(top() == open_ai_viewer and calls == 0, "cancel before download leaves the answer open")
+    plugin:openAppearance()
+    top():activateOption(4)
+    top():activateOption(1)
+    mock_next_json_val = {error="下载失败"}
+    top():accept()
+    check(top().title == "未能下载霞鹜文楷" and calls == 1, "download errors offer a retry")
+    check(plugin:getPref("ai_font_face") == "My Font" and plugin:getPref("ai_font_size") == 23,
+        "failed font transfer preserves the user's font and size")
+    top():onDismissChoice()
+    mock_next_json_val = nil
+    installed = true
+    plugin:openAppearance()
+    top():activateOption(4)
+    check(top().options[1].text:find("已安装", 1, true), "installed font is identified")
+    check(top().options[8].text:find("已安装", 1, true), "installed Sarasa UI SC is recognized")
+    top():activateOption(1)
+    check(calls == 1 and plugin:getPref("ai_font_face") == "My Font" and open_ai_viewer.font_size == 23,
+        "existing font does not download or change preferences")
+    top():activateOption(2)
+    check(#top().options == 5 and top().options[5].text == "文泉驿微米黑", "installed Micro Hei uses its Chinese label in the picker")
+    check(top().options[4].text == "更纱黑体 UI SC（常规）", "Sarasa regular is listed once by its Chinese name")
+    top():activateOption(2)
+    check_eq(plugin:getPref("ai_font_face"), "LXGW WenKai", "explicit local choice applies")
+    installed = false
+    top():close()
+    plugin:openAppearance()
+    check(top().options[2].text:find("原字体不可用", 1, true), "missing selected font reports fallback")
+    top():activateOption(2)
+    top():activateOption(1)
+    top():close()
+    check(plugin:getPref("ai_font_face") == "" and top() == open_ai_viewer and open_ai_viewer.turns == turns,
+        "following the reader again keeps the conversation")
+    if open_ai_viewer.font_size ~= initial_size then open_ai_viewer:adjustFontSize(initial_size - open_ai_viewer.font_size) end
+    mock_backend.updateCommand = cmd
+    package.loaded["document/credocument"], package.loaded["ui/trapper"] = old_cre, old_trap
+end
 
 -- Verify [A+] / [A-] persistent font size adjustment & [< >] multi-turn switcher
 local ai_cells = collectTapCells(open_ai_viewer)

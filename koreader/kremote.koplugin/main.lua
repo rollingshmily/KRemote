@@ -9,6 +9,7 @@ local WidgetContainer = require("ui/widget/container/widgetcontainer")
 local logger = require("logger")
 
 local AIChat = require("kremote_lib/ai_chat")
+local Appearance = require("kremote_lib/appearance")
 local ChoiceDialog = require("kremote_lib/ui_dialog")
 local Backend = require("kremote_lib/backend")
 local CursorNav = require("kremote_lib/cursor_nav")
@@ -59,6 +60,8 @@ local DEFAULT_PREFS = {
     no_input_mode = "ai_chat",
     voice_commands = true,
     ai_font_size = 21,
+    ai_font_face = "",
+    ui_font_face = "",
     prefs_version = 2,
 }
 
@@ -151,6 +154,7 @@ end
 
 function KRemote:init()
     self:loadSettings()
+    Appearance.setInterface(self:getPref("ui_font_face"))
     UINav.setEnabled(self:getPref("ui_nav_enabled") ~= false)
     UINav.setShowTargetNumbers(self:getPref("ui_nav_numbers") == true)
     if logger and type(logger.info) == "function" then
@@ -163,6 +167,7 @@ function KRemote:init()
         backend = self.backend,
         ensure_wifi = function(fn) return self:ensureWifiReady(fn) end,
         open_settings = function() self:openPanel("ai") end,
+        open_appearance = function() self:openAppearance() end,
         quick_note = function(text) VoiceInject.openQuickNoteDialog(text) end,
         show_toast = VoiceInject.showToast,
         append_note_file = VoiceInject.appendNoteFile,
@@ -364,6 +369,23 @@ function KRemote:addToMainMenu(menu_items)
             self:openPanel()
         end,
     }
+end
+
+function KRemote:openAppearance()
+    return Appearance.show(self)
+end
+
+function KRemote:changeAppearance(key, value)
+    self:setPref(key, value)
+    if key == "ui_font_face" then
+        Appearance.setInterface(value)
+        local panel = self._active_panel
+        if panel and not panel.closed then
+            panel:rebuildLayout()
+            panel:refreshScreen("ui")
+        end
+    end
+    AIChat.refreshAppearance()
 end
 
 function KRemote:openPanel(tab)

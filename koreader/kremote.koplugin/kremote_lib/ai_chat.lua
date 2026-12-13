@@ -6,6 +6,7 @@
 --   4. 内置「总结本页」「防剧透前情提要」「书籍透视 X-Ray」「全书划线想法复盘」「选段信达雅翻译」；
 --   5. 对话窗打开期间可直接再次按遥控器语音键进行多轮语音追问，方向键上下翻页，OK 打开菜单（一键存为划线批注）。
 
+local Blitbuffer = require("ffi/blitbuffer")
 local CenterContainer = require("ui/widget/container/centercontainer")
 local Device = require("device")
 local FrameContainer = require("ui/widget/container/framecontainer")
@@ -25,6 +26,7 @@ local ok_scroll_html, ScrollHtmlWidget = pcall(require, "ui/widget/scrollhtmlwid
 if not ok_scroll_html then ScrollHtmlWidget = nil end
 
 local ChoiceDialog = require("kremote_lib/ui_dialog")
+local Appearance = require("kremote_lib/appearance")
 local CursorNav = require("kremote_lib/cursor_nav")
 local Refresh = require("kremote_lib/ui_refresh")
 local Theme = require("kremote_lib/ui_theme")
@@ -33,8 +35,8 @@ local Widgets = require("kremote_lib/ui_widgets")
 local M = {}
 
 local DEFAULT_AI_FONT_SIZE = 21
-local MIN_AI_FONT_SIZE = 16
-local MAX_AI_FONT_SIZE = 30
+local MIN_AI_FONT_SIZE = Theme.AI_MIN_SIZE
+local MAX_AI_FONT_SIZE = Theme.AI_MAX_SIZE
 
 local DEFAULT_SYSTEM_PROMPT =
     "你是一位博学、克制且直击要点的阅读助手。请默认用简体中文清晰作答，"
@@ -48,11 +50,12 @@ local toast_fn
 local note_file_fn
 local get_pref_fn
 local set_pref_fn
-local ensure_wifi, open_settings, quick_note
+local ensure_wifi, open_settings, quick_note, open_appearance
 
 function M.setup(opts)
     opts = opts or {}
     ensure_wifi, open_settings, quick_note = opts.ensure_wifi, opts.open_settings, opts.quick_note
+    if opts.open_appearance then open_appearance = opts.open_appearance end
     if opts.backend then backend_ref = opts.backend end
     if opts.show_toast then toast_fn = opts.show_toast end
     if opts.append_note_file then note_file_fn = opts.append_note_file end
@@ -288,35 +291,8 @@ local function htmlEscape(s)
              :gsub('"', "&quot;"))
 end
 
-local function resolveBookFontFilename()
-    local ReaderUI = package.loaded["apps/reader/readerui"]
-    local ui = ReaderUI and ReaderUI.instance
-    if not ui or not ui.document then
-        return nil
-    end
-    if ui.document.info and ui.document.info.has_pages then
-        return nil
-    end
-    local face_name = (ui.font and ui.font.font_face)
-        or (ui.doc_settings and ui.doc_settings:readSetting("font_face"))
-        or (_G.G_reader_settings and _G.G_reader_settings:readSetting("cre_font"))
-        or ui.document.default_font
-    if type(face_name) ~= "string" or face_name == "" then
-        return nil
-    end
-    local ok_mod, credocument = pcall(require, "document/credocument")
-    if not ok_mod or not credocument or type(credocument.engineInit) ~= "function" then
-        return nil
-    end
-    local ok_init, cre = pcall(credocument.engineInit, credocument)
-    if not ok_init or not cre or type(cre.getFontFaceFilenameAndFaceIndex) ~= "function" then
-        return nil
-    end
-    local ok_fn, filename = pcall(cre.getFontFaceFilenameAndFaceIndex, face_name)
-    if ok_fn and type(filename) == "string" and filename ~= "" then
-        return (filename:gsub("'", ""))
-    end
-    return nil
+local function getPreferredFace()
+    return get_pref_fn and get_pref_fn("ai_font_face") or ""
 end
 
 local function getPreferredAIFontSize()
@@ -348,7 +324,7 @@ end
 local function buildUnifiedAnswerCSS()
     local preamble = ""
     local family = DEFAULT_CSS_FONT_CHAIN
-    local font_file = resolveBookFontFilename()
+    local font_file = Appearance.readingFace(getPreferredFace())
     if font_file then
         preamble = string.format("@font-face { font-family: '%s'; src: url('%s'); }\n", BOOK_FONT_ALIAS, font_file)
         family = string.format("'%s', %s", BOOK_FONT_ALIAS, DEFAULT_CSS_FONT_CHAIN)
@@ -363,7 +339,7 @@ body {
     padding: 0;
     font-family: %s;
     line-height: 1.52;
-    color: #333333;
+    color: #000000;
 }
 p {
     margin: 0.42em 0;
@@ -435,6 +411,7 @@ table td, table th {
     margin: 0.30em 0;
 }
 .kr-err {
+    color: #333333;
     margin: 0.45em 0;
     padding-left: 0.65em;
     border-left: 3px solid #888888;
@@ -853,7 +830,7 @@ local function buildFocusedTurnContent(turn, is_latest_turn, is_streaming, strea
     if #html_parts == 0 then
         return "<p class=\"kr-wait\">(暂无回答内容)</p>", "(暂无回答内容)"
     end
-    return table.concat(html_parts, "\n"), table.concat(plain_parts, "\n\n")
+    return table.concat(html_parts, "\n"), table.concat(plain_parts, "\n\n"), body_md ~= ""
 end
 
 -- ---------------------------------------------------------------------------
@@ -955,6 +932,19 @@ function AIChatViewer:scheduleFallbackPoll()
     UIManager:scheduleIn(backend_ref and backend_ref.reading_worker and 0.3 or 4.0, fn)
 end
 
+function M.refreshAppearance()
+    local viewer = active_viewer
+    while viewer do
+        if not viewer.closed then
+            viewer._css_cache = buildUnifiedAnswerCSS()
+            viewer.font_size = getPreferredAIFontSize()
+            viewer:rebuild()
+            viewer:repaint("ui")
+        end
+        viewer = viewer.previous_viewer
+    end
+end
+
 function AIChatViewer:adjustFontSize(delta)
     local next_sz = savePreferredAIFontSize((self.font_size or DEFAULT_AI_FONT_SIZE) + delta)
     if next_sz == self.font_size then
@@ -1004,7 +994,7 @@ local function renderRollingTail(hb)
     hb.bb = viewport
 end
 
-function AIChatViewer:buildScrollBody(inner_w, body_h, html_body, plain_text)
+function AIChatViewer:buildScrollBody(inner_w, body_h, html_body, plain_text, has_answer)
     local font_sp = self.font_size or DEFAULT_AI_FONT_SIZE
     if ScrollHtmlWidget then
         local ok_html, widget = pcall(function()
@@ -1038,16 +1028,19 @@ function AIChatViewer:buildScrollBody(inner_w, body_h, html_body, plain_text)
         end
     end
 
-    -- 仅在无 ScrollHtmlWidget 的精简测试环境回退至 ScrollTextWidget（保持比例一致）
+    -- 纯文本回退也保持正文纯黑，等待和错误提示沿用界面灰色。
+    local text_color = has_answer and Blitbuffer.COLOR_BLACK or Theme.color.ink
     local fallback_sp = math.max(14, math.floor(font_sp * 0.78 + 0.5))
+    local fallback_face = has_answer and Theme.fileFace(Appearance.readingFace(getPreferredFace()), fallback_sp)
+        or Theme.face(fallback_sp)
     self.current_page = 1
     self.total_pages = 1
     if ScrollTextWidget then
         local ok_txt, widget = pcall(function()
             return ScrollTextWidget:new{
                 text = plain_text,
-                face = Theme.face(fallback_sp),
-                fgcolor = Theme.color.ink,
+                face = fallback_face,
+                fgcolor = text_color,
                 width = inner_w,
                 height = body_h,
                 dialog = self,
@@ -1066,13 +1059,13 @@ function AIChatViewer:buildScrollBody(inner_w, body_h, html_body, plain_text)
     if TextBoxWidget then
         return TextBoxWidget:new{
             text = plain_text,
-            face = Theme.face(fallback_sp),
+            face = fallback_face,
             width = inner_w,
-            fgcolor = Theme.color.ink,
+            fgcolor = text_color,
             bgcolor = Theme.color.paper,
         }
     end
-    return Widgets.label(plain_text, fallback_sp, false, Theme.color.ink, inner_w)
+    return Widgets.label(plain_text, fallback_sp, false, text_color, inner_w)
 end
 
 function AIChatViewer:buildQuestionCard(inner_w, cur_turn, turn_idx, total_turns)
@@ -1161,7 +1154,7 @@ function AIChatViewer:makeAnswerBody()
     local cur_turn = self.turns[self.view_turn_idx]
     local is_latest = self.view_turn_idx == #self.turns
     -- 4. 统一 HTML 回答阅读区（等待 / 流式 / 完成态 100% 同一组件与字号）
-    local html_content, plain_content = buildFocusedTurnContent(
+    local html_content, plain_content, has_answer = buildFocusedTurnContent(
         cur_turn,
         is_latest,
         self.streaming,
@@ -1169,7 +1162,7 @@ function AIChatViewer:makeAnswerBody()
         self.error_text,
         self.provider_label or self.model_name,
         self.reasoning_bytes)
-    return self:buildScrollBody(self._body_box.width, self._body_box.height, html_content, plain_content)
+    return self:buildScrollBody(self._body_box.width, self._body_box.height, html_content, plain_content, has_answer)
 end
 
 function AIChatViewer:updateStatus()
@@ -2099,6 +2092,7 @@ local function moreTools(ctx)
                 f:close()
                 ChoiceDialog.showText{ title = "读书笔记", text = text }
             end),
+            tile("外观", "界面和 AI 正文字体", open_appearance),
         },
     }
 end

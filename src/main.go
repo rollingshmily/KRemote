@@ -20,7 +20,7 @@ import (
 	"kremote/internal/update"
 )
 
-var Version = "v0.7.3"
+var Version = "v0.8.0"
 
 func main() {
 	aiStdio := flag.Bool("ai-stdio", false, "Run a single reading AI request over standard input/output")
@@ -30,7 +30,7 @@ func main() {
 	modeBTRestore := flag.Bool("bt-restore", false, "Restore Amazon stock Bluetooth daemon (btmanagerd)")
 	modeVersion := flag.Bool("version", false, "Print version")
 	configPath := flag.String("config", defaultConfigPath(), "Path to config.json")
-	updateMode := flag.String("update", "", "check, download or install")
+	updateMode := flag.String("update", "", "check, download, install or font")
 	pluginDir := flag.String("plugin-dir", "", "KOReader plugin path")
 	target := flag.String("target", "", "Expected release tag")
 	digest := flag.String("digest", "", "Expected SHA-256")

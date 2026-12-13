@@ -9,7 +9,7 @@ local Font = require("ui/font")
 
 local Screen = Device.screen
 
-local Theme = {}
+local Theme = { AI_MIN_SIZE = 16, AI_MAX_SIZE = 30 }
 
 Theme.METRICS = {
     margin = 18,
@@ -69,7 +69,21 @@ function Theme.screenHeight()
     return Screen:getHeight()
 end
 
+-- A plugin-local face. Never mutate KOReader's shared fontmap or fallbacks.
+function Theme.fileFace(path, sp)
+    if path then
+        local ok, face = pcall(Font.getFace, Font, path, sp)
+        if ok then return face end
+    end
+end
+
+function Theme.setInterfaceFont(path)
+    Theme.interface_font = Theme.fileFace(path, 14) and path or nil
+end
+
 function Theme.face(sp, style)
+    local custom = Theme.fileFace(Theme.interface_font, sp)
+    if custom then return custom end
     if style == "editorial" then
         local ok, face = pcall(Font.getFace, Font, "NotoSerif-Regular.ttf", sp)
         if ok and face then

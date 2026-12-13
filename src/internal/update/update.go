@@ -25,6 +25,7 @@ const plugin = "kremote.koplugin"
 const maxZip = 16 << 20
 
 type Result struct {
+	Font    string `json:"font,omitempty"`
 	Version string `json:"version,omitempty"`
 	Notes   string `json:"notes,omitempty"`
 	Digest  string `json:"digest,omitempty"`
@@ -104,12 +105,18 @@ func redirect(req *http.Request, via []*http.Request) error {
 // Run separates cancellable network operations from the final local swap.
 func Run(mode, current, root, data, target, digest string) (Result, error) {
 	client := &http.Client{Timeout: 60 * time.Second, CheckRedirect: redirect}
+	if mode == "font" {
+		client.Timeout = 3 * time.Minute
+	}
 	return run(client, mode, current, root, data, target, digest)
 }
 func run(client *http.Client, mode, current, root, data, target, digest string) (Result, error) {
 	var result Result
 	if !filepath.IsAbs(root) || filepath.Base(root) != plugin || !filepath.IsAbs(data) {
 		return result, errors.New("插件路径无效")
+	}
+	if mode == "font" {
+		return installFont(client, root, target)
 	}
 	if mode != "check" && (!newer(target, current) || len(digest) != 64) {
 		return result, errors.New("更新版本或校验值无效")

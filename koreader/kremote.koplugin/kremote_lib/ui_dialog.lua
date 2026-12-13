@@ -9,6 +9,7 @@ local GestureRange = require("ui/gesturerange")
 local HorizontalGroup = require("ui/widget/horizontalgroup")
 local HorizontalSpan = require("ui/widget/horizontalspan")
 local TextBoxWidget = require("ui/widget/textboxwidget")
+local TextWidget = require("ui/widget/textwidget")
 local UIManager = require("ui/uimanager")
 local VerticalGroup = require("ui/widget/verticalgroup")
 local VerticalSpan = require("ui/widget/verticalspan")
@@ -173,6 +174,7 @@ function M.editor(opts)
     end
     local row = opts.buttons[1]
     for i, button in ipairs(row) do
+        button.font_face = Theme.interface_font or button.font_face
         button.font_size, button.font_bold = #row > 3 and 13 or 14, i == #row
         button.height, button.no_vertical_sep = Theme.dp(29), true
     end
@@ -216,7 +218,29 @@ function M.showText(options)
     options.text_padding = Theme.dp(12)
     options.button_padding = Theme.dp(10)
     local viewer = require("ui/widget/textviewer"):new(options)
-    Theme.styleScrollBar(viewer.scroll_widget)
+    -- TextViewer chooses its own face at construction. Retain its search and
+    -- navigation callbacks and only restyle this instance's plain text.
+    local function styleBody()
+        local scroll = viewer.scroll_widget
+        if Theme.interface_font and viewer.is_txt and scroll and scroll.init and scroll.text_widget then
+            local face = Theme.fileFace(Theme.interface_font, viewer.text_font_size)
+            if face then
+                scroll.text_widget:free(true)
+                scroll.face = face
+                scroll:init()
+                viewer.box_widget = scroll.text_widget
+            end
+        end
+        Theme.styleScrollBar(scroll)
+    end
+    styleBody()
+    if Theme.interface_font and viewer.init then
+        local init = viewer.init
+        viewer.init = function(self, ...)
+            init(self, ...)
+            styleBody()
+        end
+    end
     if viewer.frame then
         viewer.frame.radius = Theme.dp(Theme.RADIUS.modal)
         viewer.frame.color = Theme.color.ink_soft
@@ -226,7 +250,12 @@ function M.showText(options)
     for _, row in ipairs(viewer.button_table and viewer.button_table.buttons_layout or {}) do
         for _, button in ipairs(row) do
             if button.text and button.frame and button.label_widget then
-                if button.enabled then button.label_widget.fgcolor = Theme.color.ink end
+                local label = button.label_widget
+                if button.enabled then label.fgcolor = Theme.color.ink end
+                if Theme.interface_font and label.updateSize and label.face then
+                    label:free()
+                    label.face = Theme.face(label.face.orig_size or 14)
+                end
                 styleFeedback(button, button.frame)
             end
         end
@@ -270,22 +299,34 @@ local function wrappedText(value, size, bold, color, width, background)
     return Widgets.label(value, size, bold, color, width)
 end
 
-local function rowButton(width, label_text, active, focused, callback)
+local function rowButton(width, option, focused, callback)
+    local active = option.active == true
     local height = Theme.dp(42)
     local border = (focused or active) and math.max(2, Theme.dp(1.5)) or math.max(1, Theme.dp(1))
     local fill = focused and Theme.color.focus or (active and Theme.color.tint or Theme.color.paper)
     local fg = Theme.color.ink
     local border_col = (focused or active) and Theme.color.ink_soft or Theme.color.hair
     local prefix = active and "◉  " or (focused and "▸  " or "○  ")
-    local lbl = Widgets.label(prefix .. tostring(label_text or ""), 14, (active or focused) == true, fg,
-        math.max(24, width - Theme.dp(24)))
-
+    -- Resolve only the visible page, so large local font collections stay cheap.
+    local sample_face = Theme.fileFace(option.sample_font, 15)
+    local sample = sample_face and TextWidget:new{
+        text = "山水之间 Aa", face = sample_face, fgcolor = fg, max_width = math.floor(width * 0.34),
+    }
+    local inset = Theme.dp(12)
+    local trailing = sample and sample:getSize().w + inset or 0
+    local available = width - 2 * border - inset - trailing
+    local lbl = Widgets.label(prefix .. tostring(option.text or ""), 14, (active or focused) == true, fg,
+        math.max(24, available - inset))
     local inner_row = HorizontalGroup:new{
         align = "center",
         Widgets.hspace(12),
         lbl,
-        HorizontalSpan:new{ width = math.max(0, width - 2 * border - Theme.dp(12) - lbl:getSize().w) },
+        HorizontalSpan:new{ width = math.max(0, available - lbl:getSize().w) },
     }
+    if sample then
+        inner_row[#inner_row+1] = sample
+        inner_row[#inner_row+1] = Widgets.hspace(12)
+    end
 
     local frame_opts = {
         padding = 0,
@@ -442,7 +483,7 @@ function ChoiceDialog:rebuild()
             end
             local opt = options[idx]
             local is_focused = (self.cursor_idx == idx)
-            local cell = rowButton(inner, opt.text, opt.active == true, is_focused, function()
+            local cell = rowButton(inner, opt, is_focused, function()
                 self:activateOption(idx)
             end)
             body[#body + 1] = cell
@@ -707,7 +748,7 @@ function Notice:rebuild()
     local accessory
     if self.busy then
         accessory = Widgets.pill_button{
-            id = "notice_cancel", text = "取消", size = 13, height = dp(34),
+            id = "notice_cancel", text = self.cancel_text or "取消", size = 13, height = dp(34),
             solid_border = true, border_color = color.muted,
             callback = function() self:onDismissChoice() end,
         }

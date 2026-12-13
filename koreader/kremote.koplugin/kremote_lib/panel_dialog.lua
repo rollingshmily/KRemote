@@ -1199,6 +1199,15 @@ function PanelDialog:buildHeaderBar(content_w)
         },
         Widgets.hspace(6),
         Widgets.pill_button{
+            id = "appearance",
+            text = "外观",
+            size = 12,
+            height = btn_h,
+            pad_h = Theme.dp(10),
+            callback = function() self.plugin:openAppearance() end,
+        },
+        Widgets.hspace(6),
+        Widgets.pill_button{
             id = "logs",
             text = "日志",
             size = 12,
