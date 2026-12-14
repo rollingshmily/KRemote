@@ -155,3 +155,58 @@ func TestChatOpenAISSEStreamWithMisreportedContentTypeAndReasoning(t *testing.T)
 		t.Fatalf("unexpected live deltas=%#v got=%q", deltas, got)
 	}
 }
+
+func TestChatSSEInterruptedStreamReturnsErrorAndPartialText(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hj, ok := w.(http.Hijacker)
+		if !ok {
+			t.Fatal("httptest server does not support Hijacker")
+		}
+		conn, bufrw, err := hj.Hijack()
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = bufrw.WriteString("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n")
+		chunk := "data: {\"choices\":[{\"delta\":{\"content\":\"半截回答\"}}]}\n\n"
+		_, _ = fmt.Fprintf(bufrw, "%x\r\n%s\r\n", len(chunk), chunk)
+		_ = bufrw.Flush()
+		// Abruptly drop TCP connection without sending terminating 0\r\n\r\n chunk!
+		_ = conn.Close()
+	}))
+	defer srv.Close()
+
+	client := NewClient()
+	got, err := client.Chat(context.Background(), ChatRequest{
+		Handler:  "openai",
+		Endpoint: srv.URL + "/v1/chat/completions",
+		APIKey:   "sk-test",
+		Model:    "deepseek-chat",
+		Stream:   true,
+		Messages: []Message{{Role: "user", Content: "分析"}},
+	}, nil)
+	if err == nil {
+		t.Fatalf("expected non-nil error on abruptly dropped SSE stream, got nil (text=%q)", got)
+	}
+	if got != "半截回答" {
+		t.Fatalf("expected partial text preserved alongside error, got %q", got)
+	}
+}
+
+func TestChatGeminiErrorRedactsAPIKey(t *testing.T) {
+	secret := "AIzaSySuperSecretKey987654321"
+	client := NewClient()
+	_, err := client.Chat(context.Background(), ChatRequest{
+		Handler:  "gemini",
+		Endpoint: "http://127.0.0.1:1/v1beta/models/gemini-2.5-flash:generateContent",
+		APIKey:   secret,
+		Model:    "gemini-2.5-flash",
+		Stream:   true,
+		Messages: []Message{{Role: "user", Content: "你好"}},
+	}, nil)
+	if err == nil {
+		t.Fatal("expected connection error to closed port")
+	}
+	if strings.Contains(err.Error(), secret) {
+		t.Fatalf("Gemini error leaked plaintext API key: %v", err)
+	}
+}

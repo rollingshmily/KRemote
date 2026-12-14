@@ -242,6 +242,28 @@ func TestTranscribePreservesLongDictationBudget(t *testing.T) {
 	}
 }
 
+func TestTranscribeFilePreservesLongDictationBudget(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.Copy(io.Discard, r.Body)
+		time.Sleep(1150 * time.Millisecond)
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, `{"output":{"text":"长录音识别成功"}}`)
+	}))
+	defer srv.Close()
+	c := NewClient()
+	defer c.Close()
+	got, err := c.Transcribe(context.Background(), Config{
+		Preset:   "qwen",
+		Endpoint: srv.URL,
+		APIKey:   "sk-qwen-test",
+		Model:    "qwen-audio-3.1-asr-flash",
+		TimeoutS: 1,
+	}, make([]byte, 240<<10))
+	if err != nil || got != "长录音识别成功" {
+		t.Fatalf("file ASR long budget failed: text=%q err=%v", got, err)
+	}
+}
+
 func TestWarmupPrewarmsIdleConnectionForTranscribe(t *testing.T) {
 	var optionsHits atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

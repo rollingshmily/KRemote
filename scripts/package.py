@@ -9,7 +9,8 @@ root = Path(__file__).resolve().parents[1]
 plugin = root/'koreader/kremote.koplugin'
 out = Path(sys.argv[1])
 files = [plugin/name for name in ('_meta.lua','main.lua','runtime/kremote_ctl.sh',
-                                  'runtime/config.default.json','runtime/bin/kremote','kremote_lib/g9n9n.svg')]
+                                  'runtime/config.default.json','runtime/bin/kremote',
+                                  'kremote_lib/g9n9n.svg','kremote_lib/lan_input.svg')]
 files += sorted((plugin/'kremote_lib').glob('*.lua'))
 config = json.loads((plugin/'runtime/config.default.json').read_text())
 if config['devices'] or any(config['asr'].get(k) for k in ('api_key', 'app_id', 'secret_id', 'upload_url', 'profiles')) or config['ai']['api_key'] or config['ai']['profiles']:

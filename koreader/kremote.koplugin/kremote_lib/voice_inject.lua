@@ -281,6 +281,8 @@ local function copyToClipboard(text)
     return false
 end
 
+M.copyToClipboard = copyToClipboard
+
 local function appendNoteFile(text)
     local reader_ui = package.loaded["apps/reader/readerui"]
     local book_title = "全局速记"

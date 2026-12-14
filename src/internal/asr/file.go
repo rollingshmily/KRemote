@@ -171,11 +171,14 @@ func (c *Client) transcribeFile(ctx context.Context, cfg Config, wav []byte) (st
 		return "", err
 	}
 	hc := &http.Client{Transport: tr, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	timeout := cfg.TimeoutS
+	timeout := time.Duration(cfg.TimeoutS) * time.Second
 	if timeout <= 0 {
-		timeout = 18
+		timeout = 18 * time.Second
 	}
-	ctx, cancel := context.WithTimeout(ctx, time.Duration(timeout)*time.Second)
+	if adaptive := 15*time.Second + time.Duration(len(wav)/6000)*time.Second; adaptive > timeout {
+		timeout = min(90*time.Second, adaptive)
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	switch cfg.Preset {
 	case "qwen", "qwen3":

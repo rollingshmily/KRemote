@@ -23,7 +23,7 @@ local worker_ok, Worker = pcall(require, "kremote_lib/reading_worker")
 local Backend = {}
 Backend.__index = Backend
 
-Backend.VERSION = "v0.10.7"
+Backend.VERSION = "v1.0.0"
 Backend.API_BASE = "http://127.0.0.1:8765"
 Backend.DEFAULT_PID_FILE = "/tmp/kremote_run/kremote.pid"
 
@@ -600,7 +600,7 @@ function Backend:serviceLogs()
         local content = p and readFile(p) or nil
         if content and content ~= "" then
             if #content > 8000 then
-                content = content:sub(-8000)
+                content = content:sub(-8000):gsub("^[^\n]*\n", "")
             end
             return content
         end

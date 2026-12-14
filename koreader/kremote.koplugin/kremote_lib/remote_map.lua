@@ -4,6 +4,8 @@ local InputContainer = require("ui/widget/container/inputcontainer")
 local Widgets = require("kremote_lib/ui_widgets")
 local Theme = require("kremote_lib/ui_theme")
 
+local unpack = table.unpack or unpack
+
 local asset_dir = debug.getinfo(1, "S").source:match("^@(.*/)") or "plugins/kremote.koplugin/kremote_lib/"
 
 -- G9N9N face coordinates in g9n9n.svg, ordered by callout on each side.

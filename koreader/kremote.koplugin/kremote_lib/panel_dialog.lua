@@ -32,6 +32,8 @@ local VoiceTestDialog = require("kremote_lib/voice_test_dialog")
 local Widgets = require("kremote_lib/ui_widgets")
 local logger = require("logger")
 
+local unpack = table.unpack or unpack
+
 local ok_multi_input, MultiInputDialog = pcall(require, "ui/widget/multiinputdialog")
 if not ok_multi_input then MultiInputDialog = nil end
 
@@ -1529,10 +1531,15 @@ end
 
 function PanelDialog:showRemoteInputSettings()
     local dialog
-    local function toggle(key, label)
+    local function toggle(key, label, default_on)
         local entry = { keep_open = true }
         local function render()
-            entry.active = self.plugin and self.plugin:getPref(key) == true
+            local val = self.plugin and self.plugin:getPref(key)
+            if val == nil then
+                entry.active = default_on == true
+            else
+                entry.active = val == true
+            end
             entry.text = label .. (entry.active and "　开" or "　关")
         end
         entry.callback = function()
@@ -1548,8 +1555,10 @@ function PanelDialog:showRemoteInputSettings()
         title = "远程输入", cancel_text = "完成",
         subtitle = "默认免码，发送后直接填入当前输入框。仅在可信 Wi-Fi 下使用。",
         options = {
-            toggle("lan_input_pin", "使用 6 位配对码"),
-            toggle("lan_input_confirm", "写入前在阅读器上确认"),
+            toggle("lan_input_icon", "在输入框标题栏显示图标", true),
+            toggle("lan_input_swipe", "输入框内右滑打开远程输入", true),
+            toggle("lan_input_pin", "使用 6 位配对码", false),
+            toggle("lan_input_confirm", "写入前在阅读器上确认", false),
         },
     }
 end

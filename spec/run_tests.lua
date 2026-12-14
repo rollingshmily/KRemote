@@ -568,11 +568,19 @@ do
     check(cell~=nil, "device tab has remote input settings")
     cell:onTapKRemoteCell()
     local settings=UIManager_obj:getNthTopWidget(1)
-    check(settings.title=="远程输入","remote input settings")
-    for i,key in ipairs({"lan_input_pin","lan_input_confirm"}) do
+    check(settings.title=="远程输入" and #settings.options==4,"remote input settings has 4 switches")
+    for i,key in ipairs({"lan_input_icon","lan_input_swipe"}) do
+        check(plugin:getPref(key)==true and settings.options[i].active,"entry enabled by default")
+        settings:activateOption(i)
+        check(not plugin:getPref(key) and not settings.options[i].active,"entry switch off")
+        settings:activateOption(i)
+        check(plugin:getPref(key) and settings.options[i].active,"entry switch back on")
+    end
+    for idx,key in ipairs({"lan_input_pin","lan_input_confirm"}) do
+        local i = idx + 2
         check(plugin:getPref(key)==false and not settings.options[i].active,"direct input by default")
         settings:activateOption(i)
-        check(plugin:getPref(key) and settings.options[i].active and not settings.options[3-i].active, "independent preference switch")
+        check(plugin:getPref(key) and settings.options[i].active, "independent preference switch")
         settings:activateOption(i)
         check(not plugin:getPref(key) and not settings.options[i].active,"switch off")
     end
@@ -1375,9 +1383,10 @@ do
     run_scheduled()
     check(not options.confirm and box.text=="auto" and top()==editor and closed,"direct fill without confirmation or submission")
     box.text="old"
-    instance.getPref=function(_,key) return key=="lan_input_pin" or key=="lan_input_confirm" end
+    instance.getPref=function(_,key) return key=="lan_input_pin" or key=="lan_input_confirm" or key=="lan_input_icon" or key=="lan_input_swipe" end
     nextEvent={state="streaming",url="http://127.0.0.1:8089/",pin="123456",qr="test"}
-    check_eq(editor.title_bar_left_icon,"wifi","remote entry on ordinary KOReader dialog")
+    check_eq(editor.title_bar_left_icon,"kremote_lan_input","custom wireless keyboard icon marker on ordinary KOReader dialog")
+    check(type(editor.title_bar_left_icon_hold_callback)=="function","long-press hint callback attached")
     editor.title_bar_left_icon_tap_callback()
     check(options.confirm and options.require_pin, "confirmation and PIN enabled on next connection")
     check(options.kindle, "Kindle requests scoped LAN access")
@@ -1406,19 +1415,22 @@ do
     local input=require("ui/widget/inputtext")
     check_eq(input.onSwipeTextBox(field2,nil,{direction="west"}),"original swipe","other gestures preserved")
     nextEvent={state="received",text="！",mode="insert"}
-    instance.getPref=function() return false end
+    instance.getPref=function(_,key) return key=="lan_input_icon" or key=="lan_input_swipe" end
     input.onSwipeTextBox(field2,nil,{direction="east"})
     check(top()==multi_dlg,"automatic insert returns to original form")
-    instance.getPref=function(_,key) return key=="lan_input_confirm" end
+    instance.getPref=function(_,key) return key=="lan_input_confirm" or key=="lan_input_icon" or key=="lan_input_swipe" end
     check(field2_buf=="第二栏内容！" and field1_buf=="","insert in focused form field through IME")
     lan.open(field2)
     top():onDismissChoice()
     check_eq(field2_buf,"第二栏内容！","discard edit")
+    mock_clipboard = ""
     lan.open(field2)
     multi_dlg.focused_field_idx=1
     top():accept()
     check(field1_buf=="" and field2_buf=="第二栏内容！","stale submission never reaches another field")
+    check_eq(top().title,"远程输入未自动填入","offers clipboard salvage for non-secret text")
     top():accept()
+    check_eq(mock_clipboard,"！","salvaged non-secret text copied to clipboard")
     lan.setup(plugin)
 end
 UIManager_obj._window_stack = {}
@@ -5031,6 +5043,187 @@ end)()
     check(vdlg:onRemoteKey("back", "click") == true, "Back key closes VoiceTestDialog")
     check_eq(vdlg.closed, true, "VoiceTestDialog marked closed")
     UIManager_obj:close(vp)
+end)()
+
+-- ---------------------------------------------------------------------------
+-- v1.0.0: 远程输入无线小键盘图标/双开关/剪贴板防丢字 + UINav 叶子背景防崩 + 双实例设置共享回归测试
+-- ---------------------------------------------------------------------------
+;(function()
+    local LanInput = require("kremote_lib/lan_input")
+    local UINav = require("kremote_lib/ui_nav")
+    local InputDialog = require("ui/widget/inputdialog")
+    local InputText = require("ui/widget/inputtext")
+
+    -- 1) 原生 TitleBar.left_button 自动替换为 lan_input.svg ImageWidget，且长按弹出说明 Toast
+    local prefs = { lan_input_icon = true, lan_input_swipe = true, lan_input_confirm = false, lan_input_pin = false }
+    local next_ev = nil
+    local mock_inst = {
+        getPref = function(_, k) return prefs[k] end,
+        ensureWifiReady = function(_, cb) cb() end,
+        backend = {
+            startRemoteInput = function()
+                return { close = function() end, poll = function() return next_ev end }
+            end,
+        },
+    }
+    LanInput.setup(mock_inst)
+
+    local fake_old_img = { width = 24, height = 24, freed = false, free = function(s) s.freed = true end }
+    local NativeWithTitleBar = InputDialog:extend{
+        init = function(self, ...)
+            local raw_init = InputDialog._kremote_lan_init
+            InputDialog._kremote_lan_init = function(s, ...)
+                raw_init(s, ...)
+                if s.title_bar_left_icon then
+                    local btn = { width = 24, height = 24, image = fake_old_img, horizontal_group = { "l", fake_old_img, "r" } }
+                    s.title_bar = { left_button = btn }
+                end
+            end
+            local ok, res = pcall(InputDialog.init, self, ...)
+            InputDialog._kremote_lan_init = raw_init
+            assert(ok, res)
+            return res
+        end,
+    }
+    local tb_dlg = NativeWithTitleBar:new{ input = "hello" }
+    local lb = tb_dlg.title_bar and tb_dlg.title_bar.left_button
+    check(lb and lb.image ~= fake_old_img and fake_old_img.freed == true, "replaces default icon widget and frees old one")
+    check(lb.image.file and lb.image.file:find("lan_input%.svg$") ~= nil and lb.horizontal_group[2] == lb.image,
+        "mounts custom lan_input.svg ImageWidget into TitleBar left_button")
+    check(type(lb.hold_callback) == "function", "attaches hold_callback onto TitleBar left_button")
+
+    -- 验证图标文件确实存在于仓库中且无 currentColor
+    local svg_f = io.open(PLUGIN_DIR .. "/kremote_lib/lan_input.svg", "rb")
+    check(svg_f ~= nil, "lan_input.svg exists in kremote_lib")
+    local svg_raw = svg_f:read("*a")
+    svg_f:close()
+    check(svg_raw:find("viewBox=\"0 0 24 24\"", 1, true) ~= nil and svg_raw:find("currentColor", 1, true) == nil,
+        "lan_input.svg uses explicit ink color for KOReader NanoSVG/MuPDF")
+
+    -- 验证 lan_input_icon = false 时，原生输入框和 KRemote 编辑器均不注入图标/按钮
+    prefs.lan_input_icon = false
+    local dlg_no_icon = InputDialog:new{ input = "abc" }
+    check(dlg_no_icon.title_bar_left_icon == nil and dlg_no_icon._kremote_lan_button == nil,
+        "lan_input_icon=false disables title bar icon injection")
+    prefs.lan_input_icon = true
+    local dlg_with_icon = InputDialog:new{ input = "abc" }
+    check_eq(dlg_with_icon.title_bar_left_icon, "kremote_lan_input", "lan_input_icon=true injects wireless keyboard marker")
+    -- 触发长按提示回调不报错并显示说明 Toast
+    dlg_with_icon.title_bar_left_icon_hold_callback()
+    local top_w = UIManager_obj:getNthTopWidget(1)
+    check(top_w and top_w.toast == true, "long-pressing remote input icon shows explanatory toast")
+    VoiceInject.clearToast()
+
+    -- 验证 lan_input_swipe = false 时，右滑手势透传给原生 onSwipeTextBox 而不弹远程输入
+    prefs.lan_input_swipe = false
+    local box_sw = { text = "hello", charpos = 2, addChars = function() end }
+    check_eq(InputText.onSwipeTextBox(box_sw, nil, { direction = "east" }), "original swipe",
+        "lan_input_swipe=false preserves native east swipe inside InputText")
+    prefs.lan_input_swipe = true
+
+    -- 2) 验证 replace 模式下光标 charpos 移动仍可正常写入；密码字段目标失效时绝不进剪贴板
+    local rep_dlg = InputDialog:new{ input = "原文" }
+    UIManager_obj:show(rep_dlg)
+    local rep_box = rep_dlg._input_widget
+    rep_box.text, rep_box.charpos = "原文", 1
+    rep_box.setText = function(self, t) self.text = t end
+    next_ev = nil
+    rep_dlg.title_bar_left_icon_tap_callback()
+    -- 模拟等待期间光标位置发生了轻微变化，但文字未变
+    rep_box.charpos = 3
+    next_ev = { state = "received", text = "整段新内容", mode = "replace" }
+    run_scheduled()
+    check_eq(rep_box.text, "整段新内容", "replace mode succeeds even when cursor charpos shifted")
+
+    -- 普通输入框在等待期间目标文本发生改变后收到文字：弹出剪贴板挽救对话框，确认后写入剪贴板不丢字
+    mock_clipboard = "old-clip"
+    next_ev = nil
+    rep_dlg.title_bar_left_icon_tap_callback()
+    rep_box.text = "手动修改过"
+    next_ev = { state = "received", text = "长段读书笔记不丢失", mode = "replace" }
+    run_scheduled()
+    local salvage_dlg = UIManager_obj:getNthTopWidget(1)
+    check(salvage_dlg and salvage_dlg.title == "远程输入未自动填入", "non-secret field shift offers clipboard salvage dialog")
+    salvage_dlg:accept()
+    VoiceInject.clearToast()
+    check_eq(mock_clipboard, "长段读书笔记不丢失", "accepting salvage copies received text to clipboard")
+
+    -- 密码框目标内容被篡改后收到密文：绝不提供剪贴板复制、绝不写入剪贴板
+    mock_clipboard = "safe-old"
+    rep_box.text, rep_box.is_password_type = "old-secret", true
+    next_ev = nil
+    rep_dlg.title_bar_left_icon_tap_callback()
+    rep_box.text = "changed-secret"
+    next_ev = { state = "received", text = "sk-do-not-leak", mode = "replace" }
+    run_scheduled()
+    local err_dlg = UIManager_obj:getNthTopWidget(1)
+    check(err_dlg and err_dlg.title == "远程输入", "secret field shows plain error without clipboard salvage")
+    err_dlg:onDismissChoice()
+    check_eq(mock_clipboard, "safe-old", "secret content never touches clipboard")
+    UIManager_obj:close(rep_dlg)
+    LanInput.setup(plugin)
+
+    -- 3) UINav 非全屏弹窗包含带 background 的无子元素可点击叶子节点时，按方向键不崩溃
+    local leaf_btn = InputContainer:new{
+        background = 0xE0,
+        dimen = Geom:new{ x = 200, y = 400, w = 180, h = 48 },
+        callback = function() end,
+    }
+    local floating_sheet = InputContainer:new{
+        dimen = Geom:new{ x = 100, y = 300, w = 500, h = 400 },
+        FrameContainer:new{
+            background = 0xFF,
+            dimen = Geom:new{ x = 100, y = 300, w = 500, h = 400 },
+            leaf_btn,
+        },
+    }
+    UIManager_obj._window_stack = { { widget = floating_sheet } }
+    UINav.setEnabled(true)
+    local ok_nav, nav_res = pcall(UINav.handleRemoteKey, floating_sheet, "down", "click")
+    check(ok_nav and nav_res == true, "UINav handles non-fullscreen popup with opaque interactive leaf without nil global crash")
+    UINav.clearPointer()
+    UIManager_obj._window_stack = {}
+
+    -- 4) 双实例（书架 FileManager + 阅读器 ReaderUI）共享同一份 LuaSettings，退出时不回滚用户修改
+    local LuaSettings = require("luasettings")
+    local orig_open = LuaSettings.open
+    local disk_file = {}
+    LuaSettings.open = function()
+        -- 模拟真实 KOReader：每次 LuaSettings:open 从磁盘生成独立内存表，flush() 时整表覆盖回磁盘
+        local mem = {}
+        for k, v in pairs(disk_file) do mem[k] = v end
+        return {
+            readSetting = function(_, k) return mem[k] end,
+            saveSetting = function(_, k, v) mem[k] = v end,
+            flush = function()
+                disk_file = {}
+                for k, v in pairs(mem) do disk_file[k] = v end
+            end,
+        }
+    end
+    local DataStorage = require("datastorage")
+    local orig_get_dir = DataStorage.getSettingsDir
+    DataStorage.getSettingsDir = function() return "/tmp/kremote_shared_settings_test" end
+
+    local fm_inst = KRemote:new{ backend = mock_backend }
+    fm_inst:init()
+    check_eq(fm_inst:getPref("ai_font_size"), 21, "FM instance loads default ai_font_size=21")
+
+    local reader_inst = KRemote:new{ backend = mock_backend }
+    reader_inst:init()
+    reader_inst:setPref("ai_font_size", 26)
+    reader_inst:setPref("lan_input_swipe", false)
+    reader_inst:onCloseWidget()
+
+    -- 用户退回书架并退出 KOReader，触发底层书架实例 onExit() -> settings:flush()
+    fm_inst.backend = { isDaemonRunningFast = function() return false end }
+    fm_inst:onExit()
+    fm_inst:onCloseWidget()
+    check_eq(disk_file.ai_font_size, 26, "FM onExit flush preserves ReaderUI ai_font_size=26 without rollback")
+    check_eq(disk_file.lan_input_swipe, false, "FM onExit flush preserves ReaderUI lan_input_swipe=false")
+
+    DataStorage.getSettingsDir = orig_get_dir
+    LuaSettings.open = orig_open
 end)()
 
 UIManager_obj._window_stack = {}

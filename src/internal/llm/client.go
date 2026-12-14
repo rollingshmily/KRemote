@@ -211,11 +211,14 @@ func (c *Client) Chat(ctx context.Context, req ChatRequest, onDelta func(delta, 
 
 	switch handler {
 	case "anthropic":
-		return c.chatAnthropic(ctx, req, onDelta)
+		out, err := c.chatAnthropic(ctx, req, onDelta)
+		return out, sanitizeLLMError(err, req.APIKey)
 	case "gemini":
-		return c.chatGemini(ctx, req, onDelta)
+		out, err := c.chatGemini(ctx, req, onDelta)
+		return out, sanitizeLLMError(err, req.APIKey)
 	default:
-		return c.chatOpenAI(ctx, req, onDelta)
+		out, err := c.chatOpenAI(ctx, req, onDelta)
+		return out, sanitizeLLMError(err, req.APIKey)
 	}
 }
 
@@ -455,10 +458,7 @@ func parseOpenAISSE(
 			if errors.Is(readErr, io.EOF) {
 				break
 			}
-			if full.Len() > 0 {
-				return strings.TrimSpace(full.String()), nil
-			}
-			return "", readErr
+			return strings.TrimSpace(full.String()), readErr
 		}
 	}
 	return strings.TrimSpace(full.String()), nil
@@ -622,10 +622,7 @@ func parseAnthropicSSE(
 			if errors.Is(readErr, io.EOF) {
 				break
 			}
-			if full.Len() > 0 {
-				return strings.TrimSpace(full.String()), nil
-			}
-			return "", readErr
+			return strings.TrimSpace(full.String()), readErr
 		}
 	}
 	return strings.TrimSpace(full.String()), nil
@@ -817,13 +814,32 @@ func parseGeminiSSE(
 			if errors.Is(readErr, io.EOF) {
 				break
 			}
-			if full.Len() > 0 {
-				return strings.TrimSpace(full.String()), nil
-			}
-			return "", readErr
+			return strings.TrimSpace(full.String()), readErr
 		}
 	}
 	return strings.TrimSpace(full.String()), nil
+}
+
+func sanitizeLLMError(err error, apiKey string) error {
+	if err == nil {
+		return nil
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return err
+	}
+	var uerr *url.Error
+	if errors.As(err, &uerr) && uerr.Err != nil {
+		err = uerr.Err
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return err
+		}
+	}
+	key := strings.TrimSpace(apiKey)
+	msg := err.Error()
+	if key != "" && strings.Contains(msg, key) {
+		return errors.New(strings.ReplaceAll(msg, key, "***"))
+	}
+	return err
 }
 
 func summarizeErrorBody(raw []byte) string {

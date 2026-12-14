@@ -676,3 +676,102 @@ func TestExternalDataDirMigration(t *testing.T) {
 		t.Fatalf("expected UpdateConfig to keep external DataDir %q, got %q", extDir, got)
 	}
 }
+
+func TestDaemonRecoversFromClosedHCITransportAfterDeepSleep(t *testing.T) {
+	serveMinimalController := func(ctrlTr ble.Transport) {
+		localAddr, _ := ble.ParseAddr("AA:BB:CC:DD:EE:09")
+		go func() {
+			buf := make([]byte, 1024)
+			for {
+				n, err := ctrlTr.Read(buf)
+				if err != nil || n == 0 {
+					return
+				}
+				pkt := buf[:n]
+				if pkt[0] != 0x01 || len(pkt) < 3 {
+					continue
+				}
+				opcode := binary.LittleEndian.Uint16(pkt[1:3])
+				sendCC := func(extra ...byte) {
+					out := make([]byte, 6+len(extra))
+					out[0] = 0x04
+					out[1] = 0x0E
+					out[2] = byte(3 + len(extra))
+					out[3] = 1
+					binary.LittleEndian.PutUint16(out[4:6], opcode)
+					copy(out[6:], extra)
+					_, _ = ctrlTr.Write(out)
+				}
+				switch opcode {
+				case 0x0C03, 0x0C01, 0x2001, 0x200B, 0x200C:
+					sendCC(0x00)
+				case 0x1009:
+					le := localAddr.LEBytes()
+					sendCC(0x00, le[0], le[1], le[2], le[3], le[4], le[5])
+				case 0x1005:
+					sendCC(0x00, 0x00, 0x04, 0x40, 0x04, 0x00, 0x04, 0x00)
+				case 0x2002:
+					sendCC(0x00, 0xFB, 0x00, 0x04)
+				case 0x2003:
+					sendCC(0x00, 0x21, 0, 0, 0, 0, 0, 0, 0)
+				}
+			}
+		}()
+	}
+
+	host1, ctrl1 := ble.MemoryTransportPair()
+	defer ctrl1.Close()
+	serveMinimalController(ctrl1)
+
+	host2, ctrl2 := ble.MemoryTransportPair()
+	defer host2.Close()
+	defer ctrl2.Close()
+	serveMinimalController(ctrl2)
+
+	var opens atomic.Int32
+	tmpDir := t.TempDir()
+	cfgPath := filepath.Join(tmpDir, "config.json")
+	cfg := DefaultConfig(tmpDir)
+	cfg.ControlListen = "127.0.0.1:0"
+
+	d := NewDaemon("test", cfgPath, cfg)
+	d.OpenTransport = func(context.Context, string, func(string, ...any)) (ble.Transport, error) {
+		if opens.Add(1) == 1 {
+			return host1, nil
+		}
+		return host2, nil
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	if err := d.Start(ctx); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	defer d.Stop(context.Background())
+
+	if !d.Status().BTReady {
+		t.Fatal("expected initial BTReady=true")
+	}
+
+	// Simulate Kindle deep sleep resetting /dev/stpbt
+	d.setSuspended(true)
+	_ = host1.Close()
+	_ = ctrl1.Close()
+
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) && d.Status().BTReady {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if d.Status().BTReady {
+		t.Fatal("expected BTReady=false after underlying HCI transport died")
+	}
+
+	// Resume should trigger automatic controller re-init (or Scan should recover on demand)
+	d.setSuspended(false)
+	if _, err := d.Scan(ctx, 50*time.Millisecond); err != nil {
+		t.Fatalf("Scan after deep-sleep HCI recovery failed: %v", err)
+	}
+	if !d.Status().BTReady || opens.Load() < 2 {
+		t.Fatalf("expected HCI transport re-initialized after wake, btReady=%v opens=%d", d.Status().BTReady, opens.Load())
+	}
+}

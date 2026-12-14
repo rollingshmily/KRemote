@@ -300,7 +300,7 @@ func (s *SMP) sendPDU(pdu []byte) error {
 func (s *SMP) EnsureEncrypted(ctx context.Context) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.link.Encrypted {
+	if s.link.IsEncrypted() {
 		return nil
 	}
 	if s.keyStore != nil {
@@ -343,7 +343,7 @@ func (s *SMP) EnsureEncrypted(ctx context.Context) error {
 					// Re-pair in place without deleting the stored keys first: on success they are overwritten,
 					// on failure the old keys remain so a transient issue never forces manual delete & re-pair.
 					s.logf("[SMP] Peer rejected stored bond (0x%02X), re-pairing in place", hciErr.Status)
-					if s.link.Encrypted {
+					if s.link.IsEncrypted() {
 						return nil
 					}
 					if perr := s.pairLocked(ctx); perr != nil {

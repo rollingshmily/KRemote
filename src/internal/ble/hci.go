@@ -199,11 +199,12 @@ type HCI struct {
 	cmdTokens chan struct{}
 	pending   map[uint16]chan cmdResult
 
-	aclMTU   int
-	aclSem   chan struct{}
-	aclMu    sync.Mutex
-	inFlight map[uint16]int
-	reasm    map[uint16]*l2capReassembly
+	aclMTU    int
+	aclSem    chan struct{}
+	aclSendMu sync.Mutex
+	aclMu     sync.Mutex
+	inFlight  map[uint16]int
+	reasm     map[uint16]*l2capReassembly
 
 	scanMu sync.RWMutex
 	scanCb func(AdvReport)
@@ -293,6 +294,10 @@ func (h *HCI) Close() error {
 		h.connMu.Unlock()
 	})
 	return err
+}
+
+func (h *HCI) Closed() <-chan struct{} {
+	return h.closedCh
 }
 
 func (h *HCI) LocalAddr() Addr {
@@ -433,6 +438,9 @@ func (h *HCI) writePacket(pkt []byte) error {
 }
 
 func (h *HCI) sendACL(handle uint16, linkClosed <-chan struct{}, pdu []byte) error {
+	h.aclSendMu.Lock()
+	defer h.aclSendMu.Unlock()
+
 	h.aclMu.Lock()
 	mtu := h.aclMTU
 	sem := h.aclSem
@@ -650,7 +658,13 @@ func (h *HCI) StartEncryption(ctx context.Context, handle uint16, rand [8]byte, 
 	}
 
 	select {
-	case status := <-waitCh:
+	case status, ok := <-waitCh:
+		if !ok {
+			if link := h.GetLink(handle); link != nil && link.CloseErr() != nil {
+				return link.CloseErr()
+			}
+			return errors.New("link disconnected during encryption")
+		}
 		if status != 0 {
 			return &HCIError{Op: "LE_Start_Encryption", Status: status}
 		}
@@ -808,16 +822,6 @@ func (h *HCI) handleEvent(code uint8, params []byte) {
 		}
 		h.aclMu.Unlock()
 
-		h.encMu.Lock()
-		if ch, ok := h.encWait[handle]; ok {
-			select {
-			case ch <- reason:
-			default:
-			}
-			delete(h.encWait, handle)
-		}
-		h.encMu.Unlock()
-
 		h.connMu.Lock()
 		link := h.links[handle]
 		delete(h.links, handle)
@@ -825,6 +829,13 @@ func (h *HCI) handleEvent(code uint8, params []byte) {
 		if link != nil {
 			link.markClosed(fmt.Errorf("disconnected (reason 0x%02X: %s)", reason, hciErrorName(reason)))
 		}
+
+		h.encMu.Lock()
+		if ch, ok := h.encWait[handle]; ok {
+			delete(h.encWait, handle)
+			close(ch)
+		}
+		h.encMu.Unlock()
 
 	case evtEncryptionChange:
 		if len(params) < 4 {
@@ -888,8 +899,11 @@ func (h *HCI) completeCmd(opcode uint16, res cmdResult, numPkts int) {
 	if ch != nil {
 		delete(h.pending, opcode)
 	}
+	shouldReturn := ch != nil || len(h.pending) == 0
 	h.cmdMu.Unlock()
-	h.returnCmdToken(numPkts)
+	if shouldReturn {
+		h.returnCmdToken(numPkts)
+	}
 	if ch != nil {
 		select {
 		case ch <- res:
@@ -1190,6 +1204,16 @@ func (l *Link) SendL2CAP(cid uint16, sdu []byte) error {
 
 func (l *Link) L2CAP() *L2CAP {
 	return l.l2cap
+}
+
+func (l *Link) IsEncrypted() bool {
+	if l.hci == nil {
+		return l.Encrypted
+	}
+	l.hci.connMu.Lock()
+	enc := l.Encrypted
+	l.hci.connMu.Unlock()
+	return enc
 }
 
 func (l *Link) Closed() <-chan struct{} {

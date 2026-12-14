@@ -37,6 +37,15 @@ type AIChatHTTPRequest struct {
 	Messages    []llm.Message `json:"messages"`
 }
 
+func (d *Daemon) llmClient() *llm.Client {
+	d.aiMu.Lock()
+	defer d.aiMu.Unlock()
+	if d.LLMClient == nil {
+		d.LLMClient = llm.NewClient()
+	}
+	return d.LLMClient
+}
+
 func (d *Daemon) GetAIStatus() AIStatusSnapshot {
 	d.aiMu.Lock()
 	defer d.aiMu.Unlock()
@@ -258,10 +267,7 @@ func (d *Daemon) StartAIChat(in AIChatHTTPRequest) (string, error) {
 			pushEvent("streaming", "", totalBytes, "", false)
 		}
 
-		if d.LLMClient == nil {
-			d.LLMClient = llm.NewClient()
-		}
-		reply, err := d.LLMClient.Chat(ctx, chatReq, func(_, full string) {
+		reply, err := d.llmClient().Chat(ctx, chatReq, func(_, full string) {
 			pushEvent("streaming", full, 0, "", false)
 		})
 		if errors.Is(ctx.Err(), context.Canceled) {
@@ -325,11 +331,8 @@ func (d *Daemon) TestAI(ctx context.Context) (string, string, int64, error) {
 	if err != nil {
 		return "", cfg.AI.Model, 0, err
 	}
-	if d.LLMClient == nil {
-		d.LLMClient = llm.NewClient()
-	}
 	start := time.Now()
-	reply, err := d.LLMClient.Chat(ctx, req, nil)
+	reply, err := d.llmClient().Chat(ctx, req, nil)
 	elapsed := time.Since(start).Milliseconds()
 	return reply, cfg.AI.Model, elapsed, err
 }

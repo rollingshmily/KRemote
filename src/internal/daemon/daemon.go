@@ -283,7 +283,7 @@ type Daemon struct {
 
 func NewDaemon(version, configPath string, cfg Config) *Daemon {
 	if version == "" {
-		version = "v0.10.7"
+		version = "v1.0.0"
 	}
 	cfg = cfg.WithDefaults(filepath.Dir(configPath))
 	logPath, mirrorPath := resolveLogPaths(cfg.DataDir)
@@ -472,7 +472,60 @@ func (d *Daemon) initBluetooth(ctx context.Context) error {
 	d.hci = hci
 	d.btReady = true
 	d.stateMu.Unlock()
+	go d.watchHCI(hci)
 	return nil
+}
+
+func (d *Daemon) watchHCI(hci *ble.HCI) {
+	select {
+	case <-d.stopReconnCh:
+		return
+	case <-hci.Closed():
+	}
+	d.stateMu.Lock()
+	wasCurrent := d.hci == hci
+	if wasCurrent {
+		d.hci = nil
+		d.btReady = false
+	}
+	asleep := d.suspended
+	reconnRunning := d.reconnStarted
+	d.stateMu.Unlock()
+	if wasCurrent {
+		d.logger.Logf("[BT] HCI transport closed; scheduling controller recovery")
+		if !asleep && reconnRunning {
+			d.wakeReconnect()
+		}
+	}
+}
+
+func (d *Daemon) ensureHCI(ctx context.Context) (*ble.HCI, error) {
+	d.stateMu.Lock()
+	hci := d.hci
+	if hci != nil {
+		select {
+		case <-hci.Closed():
+			d.hci = nil
+			d.btReady = false
+			hci = nil
+		default:
+		}
+	}
+	d.stateMu.Unlock()
+	if hci != nil {
+		return hci, nil
+	}
+	if err := d.initBluetooth(ctx); err != nil {
+		return nil, fmt.Errorf("Bluetooth controller not initialized: %w", err)
+	}
+	d.startReconnectLoop()
+	d.stateMu.Lock()
+	hci = d.hci
+	d.stateMu.Unlock()
+	if hci == nil {
+		return nil, errors.New("Bluetooth controller not initialized")
+	}
+	return hci, nil
 }
 
 func (d *Daemon) Stop(ctx context.Context) {
@@ -658,12 +711,11 @@ func (d *Daemon) Scan(ctx context.Context, dur time.Duration) ([]ScanCandidate, 
 	d.connectMu.Lock()
 	defer d.finishManualOperation()
 
-	d.stateMu.Lock()
-	hci := d.hci
-	if hci == nil {
-		d.stateMu.Unlock()
-		return nil, errors.New("Bluetooth controller not initialized")
+	hci, err := d.ensureHCI(ctx)
+	if err != nil {
+		return nil, err
 	}
+	d.stateMu.Lock()
 	if d.scanning {
 		d.stateMu.Unlock()
 		return nil, errors.New("scan already in progress")
@@ -684,7 +736,7 @@ func (d *Daemon) Scan(ctx context.Context, dur time.Duration) ([]ScanCandidate, 
 	scanCtx, cancel := context.WithTimeout(ctx, dur)
 	defer cancel()
 
-	err := hci.Scan(scanCtx, func(rep ble.AdvReport) {
+	err = hci.Scan(scanCtx, func(rep ble.AdvReport) {
 		addr := rep.Address.String()
 		mu.Lock()
 		cand := found[addr]
@@ -772,20 +824,11 @@ func (d *Daemon) PairDevice(ctx context.Context, addrStr string, addrType uint8,
 	d.disconnectActiveLocked(pairCtx, true)
 
 	d.stateMu.Lock()
-	hci := d.hci
 	d.manualHold = false
 	d.stateMu.Unlock()
-	if hci == nil {
-		if err := d.initBluetooth(pairCtx); err != nil {
-			return fmt.Errorf("Bluetooth controller not initialized: %w", err)
-		}
-		d.startReconnectLoop()
-		d.stateMu.Lock()
-		hci = d.hci
-		d.stateMu.Unlock()
-		if hci == nil {
-			return errors.New("Bluetooth controller not initialized")
-		}
+	hci, err := d.ensureHCI(pairCtx)
+	if err != nil {
+		return err
 	}
 
 	d.logger.Logf("[BT] Connecting & pairing with %s (%s)...", addr.String(), name)
@@ -869,20 +912,11 @@ func (d *Daemon) connectDeviceLocked(ctx context.Context, target PairedDevice, m
 	d.disconnectActiveLocked(connCtx, false)
 
 	d.stateMu.Lock()
-	hci := d.hci
 	d.manualHold = false
 	d.stateMu.Unlock()
-	if hci == nil {
-		if err := d.initBluetooth(connCtx); err != nil {
-			return fmt.Errorf("Bluetooth controller not initialized: %w", err)
-		}
-		d.startReconnectLoop()
-		d.stateMu.Lock()
-		hci = d.hci
-		d.stateMu.Unlock()
-		if hci == nil {
-			return errors.New("Bluetooth controller not initialized")
-		}
+	hci, err := d.ensureHCI(connCtx)
+	if err != nil {
+		return err
 	}
 
 	// Only reserve time for an RPA rotation scan if the peer actually uses a Resolvable Private Address.
@@ -1734,11 +1768,17 @@ func (d *Daemon) setSuspended(sleep bool) {
 	changed := d.suspended != sleep
 	d.suspended = sleep
 	cancel := d.autoCancel
+	needReinit := !sleep && d.reconnStarted && d.hci == nil
 	d.stateMu.Unlock()
 	if sleep && cancel != nil {
 		cancel()
 	}
 	if changed {
+		if needReinit {
+			if _, hasAuto := d.autoTarget(); !hasAuto {
+				go d.retryInitBluetooth()
+			}
+		}
 		d.wakeReconnect()
 	}
 }
@@ -1774,7 +1814,7 @@ func (d *Daemon) reconnectLoop() {
 			continue
 		}
 		d.stateMu.Lock()
-		if d.suspended || d.activeLink != nil || d.manualHold || d.scanning || !d.btReady {
+		if d.suspended || d.activeLink != nil || d.manualHold || d.scanning {
 			d.stateMu.Unlock()
 			d.connectMu.Unlock()
 			continue

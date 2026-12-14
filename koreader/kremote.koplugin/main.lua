@@ -59,6 +59,8 @@ local DEFAULT_PREFS = {
     ui_nav_numbers = false,
     no_input_mode = "ai_chat",
     voice_commands = true,
+    lan_input_icon = true,
+    lan_input_swipe = true,
     lan_input_pin = false,
     lan_input_confirm = false,
     ai_font_size = 21,
@@ -66,6 +68,31 @@ local DEFAULT_PREFS = {
     ui_font_face = "",
     prefs_version = 2,
 }
+
+local shared_settings
+local shared_settings_path
+local live_instances = {}
+
+local function pushInstance(inst)
+    for i = #live_instances, 1, -1 do
+        if live_instances[i] == inst then
+            table.remove(live_instances, i)
+        end
+    end
+    live_instances[#live_instances + 1] = inst
+end
+
+local function removeInstance(inst)
+    for i = #live_instances, 1, -1 do
+        if live_instances[i] == inst then
+            table.remove(live_instances, i)
+        end
+    end
+end
+
+local function activeInstance(fallback)
+    return live_instances[#live_instances] or fallback
+end
 
 -- Keep old gesture assignments working after the other plugin is disabled.
 -- Never claim its action names when it is enabled.
@@ -88,11 +115,15 @@ local reading_actions = {
 }
 
 function KRemote:loadSettings()
-    if self.settings then
+    local path = DataStorage:getSettingsDir() .. "/kremote.lua"
+    if self.settings and shared_settings_path == path then
         return
     end
-    local path = DataStorage:getSettingsDir() .. "/kremote.lua"
-    self.settings = LuaSettings:open(path)
+    if not shared_settings or shared_settings_path ~= path then
+        shared_settings = LuaSettings:open(path)
+        shared_settings_path = path
+    end
+    self.settings = shared_settings
     local changed = false
     if (tonumber(self.settings:readSetting("prefs_version")) or 1) < 2 then
         if self.settings:readSetting("no_input_mode") == "quick_note" or self.settings:readSetting("no_input_mode") == nil then
@@ -165,17 +196,18 @@ function KRemote:init()
     if not self.backend then
         self.backend = Backend:new()
     end
-    LanInput.setup(self)
+    pushInstance(self)
+    LanInput.setup(function() return activeInstance(self) end)
     AIChat.setup{
         backend = self.backend,
-        ensure_wifi = function(fn) return self:ensureWifiReady(fn) end,
-        open_settings = function() self:openPanel("ai") end,
-        open_appearance = function() self:openAppearance() end,
+        ensure_wifi = function(fn) return activeInstance(self):ensureWifiReady(fn) end,
+        open_settings = function() activeInstance(self):openPanel("ai") end,
+        open_appearance = function() activeInstance(self):openAppearance() end,
         quick_note = function(text) VoiceInject.openQuickNoteDialog(text) end,
         show_toast = VoiceInject.showToast,
         append_note_file = VoiceInject.appendNoteFile,
-        get_pref = function(k) return self:getPref(k) end,
-        set_pref = function(k, v) self:setPref(k, v) end,
+        get_pref = function(k) return activeInstance(self):getPref(k) end,
+        set_pref = function(k, v) activeInstance(self):setPref(k, v) end,
     }
 
     if self.backend:isDaemonRunningFast() then
@@ -553,6 +585,11 @@ end
 
 -- 注意：切换书籍/退出阅读器时会调用 onCloseWidget，此处绝不能停掉后台蓝牙与 EventServer
 function KRemote:onCloseWidget()
+    removeInstance(self)
+    local cur = live_instances[#live_instances]
+    if cur and cur.backend then
+        AIChat.setup{ backend = cur.backend }
+    end
     LanInput.cancel()
     AIChat.close()
     CursorNav.exit(true)

@@ -1068,6 +1068,12 @@ local function eachWidgetTap(w, is_root, add)
     end
 end
 
+local function hasInteractiveTap(w)
+    local hit = false
+    eachWidgetTap(w, false, function() hit = true end)
+    return hit
+end
+
 local function getScrollOffsets(sc)
     if type(sc) ~= "table" then
         return nil, nil

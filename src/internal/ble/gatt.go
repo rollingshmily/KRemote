@@ -89,10 +89,11 @@ type notifyEvent struct {
 
 // GATTClient is a lightweight ATT/GATT client for a BLE Link.
 type GATTClient struct {
-	link *Link
-	smp  *SMP
-	mtu  int
-	logf func(string, ...any)
+	link  *Link
+	smp   *SMP
+	mtuMu sync.RWMutex
+	mtu   int
+	logf  func(string, ...any)
 
 	reqMu    sync.Mutex
 	rspCh    chan []byte
@@ -135,7 +136,10 @@ func (c *GATTClient) notifyLoop() {
 }
 
 func (c *GATTClient) MTU() int {
-	return c.mtu
+	c.mtuMu.RLock()
+	m := c.mtu
+	c.mtuMu.RUnlock()
+	return m
 }
 
 func (c *GATTClient) onPDU(pdu []byte) {
@@ -285,20 +289,22 @@ func (c *GATTClient) ExchangeMTU(ctx context.Context, desired uint16) (int, erro
 	binary.LittleEndian.PutUint16(req[1:3], desired)
 	rsp, err := c.roundTripOnce(ctx, req)
 	if err != nil {
-		return c.mtu, err
+		return c.MTU(), err
 	}
 	if len(rsp) >= 3 && rsp[0] == attExchangeMTURsp {
 		serverMTU := int(binary.LittleEndian.Uint16(rsp[1:3]))
 		if serverMTU < 23 {
 			serverMTU = 23
 		}
+		negotiated := serverMTU
 		if int(desired) < serverMTU {
-			c.mtu = int(desired)
-		} else {
-			c.mtu = serverMTU
+			negotiated = int(desired)
 		}
+		c.mtuMu.Lock()
+		c.mtu = negotiated
+		c.mtuMu.Unlock()
 	}
-	return c.mtu, nil
+	return c.MTU(), nil
 }
 
 func (c *GATTClient) DiscoverAllPrimaryServices(ctx context.Context) ([]GATTService, error) {
@@ -489,7 +495,8 @@ func (c *GATTClient) ReadValue(ctx context.Context, handle uint16) ([]byte, erro
 		return nil, fmt.Errorf("unexpected Read response: %x", rsp)
 	}
 	buf := append([]byte(nil), rsp[1:]...)
-	for len(rsp)-1 == c.mtu-1 && len(buf) < 4096 {
+	mtu := c.MTU()
+	for len(rsp)-1 == mtu-1 && len(buf) < 4096 {
 		blobReq := make([]byte, 5)
 		blobReq[0] = attReadBlobReq
 		binary.LittleEndian.PutUint16(blobReq[1:3], handle)
