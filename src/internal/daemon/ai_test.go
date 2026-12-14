@@ -114,11 +114,11 @@ func TestConfigV2KeyMapMigration(t *testing.T) {
 		t.Fatalf("unmarshal: %v", err)
 	}
 	cfg = cfg.WithDefaults(t.TempDir())
-	if cfg.KeyMap["input:click"] != "KRemoteToggleCursor" || cfg.KeyMap["mute:click"] != "KRemoteNextHighlight" || cfg.KeyMap["mute:long"] != "KRemotePrevHighlight" || cfg.KeyMap["down:click"] != "KRemoteNextHighlight" || cfg.KeyMap["up:click"] != "KRemotePrevHighlight" || cfg.KeyMapVersion != 4 {
-		t.Fatalf("v1->v4 migration failed: %+v (ver=%d)", cfg.KeyMap, cfg.KeyMapVersion)
+	if cfg.KeyMap["input:click"] != "KRemoteToggleCursor" || cfg.KeyMap["mute:click"] != "KRemoteNextHighlight" || cfg.KeyMap["mute:long"] != "KRemotePrevHighlight" || cfg.KeyMap["down:click"] != "KRemoteNextHighlight" || cfg.KeyMap["up:click"] != "KRemotePrevHighlight" || cfg.KeyMapVersion != 5 {
+		t.Fatalf("v1->v5 migration failed: %+v (ver=%d)", cfg.KeyMap, cfg.KeyMapVersion)
 	}
 
-	// v2 -> v4: old defaults upgrade cleanly to KRemoteNextHighlight / KRemotePrevHighlight
+	// v2 -> v5: old defaults upgrade cleanly to KRemoteNextHighlight / KRemotePrevHighlight
 	v2JSON := `{
 		"key_map_version": 2,
 		"key_map": {
@@ -133,11 +133,11 @@ func TestConfigV2KeyMapMigration(t *testing.T) {
 		t.Fatalf("unmarshal v2: %v", err)
 	}
 	cfgV2 = cfgV2.WithDefaults(t.TempDir())
-	if cfgV2.KeyMap["mute:long"] != "KRemotePrevHighlight" || cfgV2.KeyMap["down:click"] != "KRemoteNextHighlight" || cfgV2.KeyMap["up:click"] != "KRemotePrevHighlight" || cfgV2.KeyMapVersion != 4 {
-		t.Fatalf("v2->v4 migration failed: %+v (ver=%d)", cfgV2.KeyMap, cfgV2.KeyMapVersion)
+	if cfgV2.KeyMap["mute:long"] != "KRemotePrevHighlight" || cfgV2.KeyMap["down:click"] != "KRemoteNextHighlight" || cfgV2.KeyMap["up:click"] != "KRemotePrevHighlight" || cfgV2.KeyMapVersion != 5 {
+		t.Fatalf("v2->v5 migration failed: %+v (ver=%d)", cfgV2.KeyMap, cfgV2.KeyMapVersion)
 	}
 
-	// v3 -> v4: custom user bindings on down:click / mute:long must NEVER be overwritten
+	// v3 -> v5: custom user bindings on down:click / mute:long must NEVER be overwritten
 	customV3JSON := `{
 		"key_map_version": 3,
 		"key_map": {
@@ -152,8 +152,19 @@ func TestConfigV2KeyMapMigration(t *testing.T) {
 		t.Fatalf("unmarshal custom v3: %v", err)
 	}
 	cfgCustom = cfgCustom.WithDefaults(t.TempDir())
-	if cfgCustom.KeyMap["down:click"] != "ShowToc" || cfgCustom.KeyMap["up:click"] != "KRemotePrevHighlight" || cfgCustom.KeyMap["mute:long"] != "FullRefresh" || cfgCustom.KeyMapVersion != 4 {
+	if cfgCustom.KeyMap["down:click"] != "ShowToc" || cfgCustom.KeyMap["up:click"] != "KRemotePrevHighlight" || cfgCustom.KeyMap["mute:long"] != "FullRefresh" || cfgCustom.KeyMapVersion != 5 {
 		t.Fatalf("custom down:click/mute:long must be preserved while default up:click upgrades: %+v (ver=%d)", cfgCustom.KeyMap, cfgCustom.KeyMapVersion)
+	}
+
+	// v4 -> v5: unmodified default input:click ("Dispatcher:toggle_bookmark") upgrades to KRemoteToggleCursor
+	v4DefaultJSON := `{"key_map_version":4,"key_map":{"input:click":"Dispatcher:toggle_bookmark","input:long":"Screenshot"}}`
+	var cfgV4 Config
+	if err := json.Unmarshal([]byte(v4DefaultJSON), &cfgV4); err != nil {
+		t.Fatalf("unmarshal v4: %v", err)
+	}
+	cfgV4 = cfgV4.WithDefaults(t.TempDir())
+	if cfgV4.KeyMap["input:click"] != "KRemoteToggleCursor" || cfgV4.KeyMap["input:long"] != "Screenshot" || cfgV4.KeyMapVersion != 5 {
+		t.Fatalf("v4->v5 input:click migration failed: %+v (ver=%d)", cfgV4.KeyMap, cfgV4.KeyMapVersion)
 	}
 
 	// Verify AI ProfileList tolerates Lua rapidjson "{}" empty table and never marshals nil as "null"

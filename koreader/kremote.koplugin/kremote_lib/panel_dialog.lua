@@ -105,7 +105,7 @@ local NO_INPUT_LABELS = {
 local RemoteMap = require("kremote_lib/remote_map")
 
 local KEY_ORDER = {
-    { key = "input:click", name = "信源/星号键 · 单击", note = "默认添加或移除本页书签" },
+    { key = "input:click", name = "信源/星号键 · 单击", note = "默认开关遥控光标选词 / 选句" },
     { key = "input:long", name = "信源/星号键 · 长按", note = "默认截取当前屏幕" },
     { key = "mute:click", name = "静音键 · 单击", note = "默认打开章节目录" },
     { key = "mute:long", name = "静音键 · 长按", note = "默认查看书籍简介" },
@@ -251,8 +251,6 @@ local PanelDialog = InputContainer:extend{
     dev_per_page = 4,
     ai_page = 1,
     ai_per_page = 4,
-    key_page = 1,
-    key_per_page = 5,
     voice_page = 1,
     closed = false,
     key_events = {
@@ -885,21 +883,15 @@ function PanelDialog:onPageDelta(delta)
         if np < 1 or np > total_pages then return false end
         self.ai_page = np
     elseif self.active_tab == "keys" then
-        if not self.keys_list then
-            local gesture = delta > 0 and "long" or "click"
-            if gesture == (self.map_gesture or "click") then return false end
-            self.map_gesture = gesture
-            if self.selected_key ~= "voice" and not key_entries[(self.selected_key or "") .. ":" .. gesture] then
-                self.selected_key = nil
-            end
-            self:rebuildLayout()
-            self:refreshScreen("ui", false)
-            return true
+        local gesture = delta > 0 and "long" or "click"
+        if gesture == (self.map_gesture or "click") then return false end
+        self.map_gesture = gesture
+        if self.selected_key ~= "voice" and not key_entries[(self.selected_key or "") .. ":" .. gesture] then
+            self.selected_key = nil
         end
-        local total_pages = math.max(1, math.ceil(#KEY_ORDER / math.max(1, self.key_per_page)))
-        local np = self.key_page + delta
-        if np < 1 or np > total_pages then return false end
-        self.key_page = np
+        self:rebuildLayout()
+        self:refreshScreen("ui", false)
+        return true
     elseif self.active_tab == "voice" and (self._voice_total_pages or 1) > 1 then
         local np = self.voice_page + delta
         if np < 1 or np > self._voice_total_pages then return false end
@@ -936,7 +928,7 @@ function PanelDialog:onRemoteKey(btn)
     if self.closed then
         return false
     end
-    if self.active_tab == "keys" and not self.keys_list and self._remote_map then
+    if self.active_tab == "keys" and self._remote_map then
         if btn == "up" or btn == "down" then
             self.selected_key = self._remote_map:nextKey(self.selected_key, btn == "down" and 1 or -1)
             self:rebuildLayout()
@@ -2657,7 +2649,7 @@ end
 -- ---------------------------------------------------------------------------
 -- Tab 4: 按键映射（四大高频分类 55+ 快捷操作 + KOReader/第三方插件全量手势库）
 -- ---------------------------------------------------------------------------
-function PanelDialog:buildKeysHeader(inner_w, total_pages)
+function PanelDialog:buildKeysHeader(inner_w)
     local btn_h = Theme.dp(30)
     local numbered = self.plugin and self.plugin:getPref("ui_nav_numbers") == true
     local actions = HorizontalGroup:new{
@@ -2679,32 +2671,13 @@ function PanelDialog:buildKeysHeader(inner_w, total_pages)
             end,
         },
     }
-    actions[#actions+1] = Widgets.hspace(6)
-    actions[#actions+1] = Widgets.pill_button{
-        id = "keys_view", text = self.keys_list and "看图" or "列表", size = 11, height = btn_h,
-        callback = function()
-            self.keys_list = not self.keys_list
-            self:rebuildLayout()
-            self:refreshScreen("ui", false)
-        end,
-    }
-    local pager = self:buildPagerControls(self.key_page, total_pages, "keys", btn_h)
-    if pager then
-        actions[#actions + 1] = Widgets.hspace(6)
-        actions[#actions + 1] = pager
-    end
     local title_max_w = math.max(Theme.dp(80), inner_w - actions:getSize().w - Theme.dp(8))
-    local title_lbl
-    if self.keys_list then
-        title_lbl = Widgets.label("按键列表", 15, true, Theme.color.ink, title_max_w)
-    else
-        title_lbl = Widgets.capsule_selector{
-            width = math.min(title_max_w, Theme.dp(130)), height = btn_h,
-            items = {{ key = "click", label = "单击" }, { key = "long", label = "长按" }},
-            active = self.map_gesture or "click", size = 12, id_prefix = "map_gesture",
-            on_select = function(gesture) self:onPageDelta(gesture == "long" and 1 or -1) end,
-        }
-    end
+    local title_lbl = Widgets.capsule_selector{
+        width = math.min(title_max_w, Theme.dp(130)), height = btn_h,
+        items = {{ key = "click", label = "单击" }, { key = "long", label = "长按" }},
+        active = self.map_gesture or "click", size = 12, id_prefix = "map_gesture",
+        on_select = function(gesture) self:onPageDelta(gesture == "long" and 1 or -1) end,
+    }
     return VerticalGroup:new{
         align = "left",
         Widgets.row_pair(inner_w, title_lbl, actions, "center"),
@@ -2794,37 +2767,6 @@ function PanelDialog:openKeyActionPicker(entry, cur_action)
 
 end
 
-function PanelDialog:buildKeyRow(entry, cur_action, inner_w, row_h)
-    local act_title = findActionTitle(cur_action)
-    local pick_btn = Widgets.pill_button{
-        id = "map_key:" .. entry.key,
-        text = act_title .. " ▾",
-        style = (cur_action and cur_action ~= "") and "default" or "outline_strong",
-        size = 12,
-        height = Theme.dp(30),
-        pad_h = Theme.dp(12),
-        callback = function()
-            self:openKeyActionPicker(entry, cur_action)
-        end,
-    }
-    local left_w = math.max(100, inner_w - pick_btn:getSize().w - Theme.dp(10))
-    local col = VerticalGroup:new{
-        align = "left",
-        Widgets.label(entry.name, 14, true, Theme.color.ink, left_w),
-        Widgets.vspace(2),
-        Widgets.label(entry.note, 11, false, Theme.color.muted, left_w),
-    }
-    local left_box = CenterContainer:new{
-        dimen = Geom:new{ w = left_w, h = row_h },
-        HorizontalGroup:new{
-            align = "center",
-            col,
-            HorizontalSpan:new{ width = math.max(0, left_w - col:getSize().w) },
-        },
-    }
-    return Widgets.row_pair(inner_w, left_box, pick_btn, "center")
-end
-
 function PanelDialog:editMapKey(id, gesture)
     self.selected_key, self.map_gesture = id, gesture
     self:rebuildLayout()
@@ -2833,51 +2775,22 @@ function PanelDialog:editMapKey(id, gesture)
     self:openKeyActionPicker(entry, asTable(self.cfg and self.cfg.key_map)[entry.key])
 end
 
-function PanelDialog:buildKeysCard(card_w, inner_w, card_pad_v, avail_h, compact)
-    if not self.keys_list then
-        local header = self:buildKeysHeader(inner_w, 1)
-        local height = avail_h - header:getSize().h - 2*card_pad_v - 2*Theme.dp(1)
-        local key_map = asTable(self.cfg and self.cfg.key_map)
-        local gesture = self.map_gesture or "click"
-        local diagram = RemoteMap(inner_w, height, self.selected_key, function(id)
-            if id == "voice" then
-                return "语音识别设置", function() self:onSwitchTab("voice") end, "voice"
-            end
-            local entry = key_entries[id .. ":" .. gesture]
-            if not entry then return "仅可配置单击" end
-            local action = key_map[entry.key]
-            return findActionTitle(action), function() self:editMapKey(id, gesture) end, gesture
-        end)
-        self._remote_map = diagram
-        return Widgets.card(card_w, VerticalGroup:new{ align = "left", header, diagram }, { pad_v = card_pad_v })
-    end
-    local est_head = self:buildKeysHeader(inner_w, 3)
-    local border = math.max(1, Theme.dp(1))
-    local chrome_h = 2 * card_pad_v + 2 * border + est_head:getSize().h + Theme.dp(4)
-    local row_h = compact and Theme.dp(44) or Theme.dp(Theme.METRICS.row_h)
-    local sep_h = math.max(1, Theme.dp(1))
-    self.key_per_page = math.max(1, math.floor((avail_h - chrome_h) / (row_h + sep_h)))
-
-    local total = #KEY_ORDER
-    local total_pages = math.max(1, math.ceil(total / self.key_per_page))
-    if self.key_page > total_pages then self.key_page = total_pages end
-    if self.key_page < 1 then self.key_page = 1 end
-
+function PanelDialog:buildKeysCard(card_w, inner_w, card_pad_v, avail_h)
+    local header = self:buildKeysHeader(inner_w)
+    local height = avail_h - header:getSize().h - 2*card_pad_v - 2*Theme.dp(1)
     local key_map = asTable(self.cfg and self.cfg.key_map)
-    local body = VerticalGroup:new{
-        align = "left",
-        self:buildKeysHeader(inner_w, total_pages),
-    }
-    local start_i = (self.key_page - 1) * self.key_per_page + 1
-    local end_i = math.min(total, start_i + self.key_per_page - 1)
-    for i = start_i, end_i do
-        if i > start_i then
-            body[#body + 1] = Widgets.hairline(inner_w, Theme.color.hair)
+    local gesture = self.map_gesture or "click"
+    local diagram = RemoteMap(inner_w, height, self.selected_key, function(id)
+        if id == "voice" then
+            return "语音识别设置", function() self:onSwitchTab("voice") end, "voice"
         end
-        local entry = KEY_ORDER[i]
-        body[#body + 1] = self:buildKeyRow(entry, key_map[entry.key], inner_w, row_h)
-    end
-    return Widgets.card(card_w, body, { pad_v = card_pad_v })
+        local entry = key_entries[id .. ":" .. gesture]
+        if not entry then return nil end
+        local action = key_map[entry.key]
+        return findActionTitle(action), function() self:editMapKey(id, gesture) end, gesture
+    end)
+    self._remote_map = diagram
+    return Widgets.card(card_w, VerticalGroup:new{ align = "left", header, diagram }, { pad_v = card_pad_v })
 end
 
 function PanelDialog:buildBottomBar()
@@ -2941,7 +2854,7 @@ function PanelDialog:rebuildLayout()
 
     local avail_h = math.max(Theme.dp(140), sh - fixed_h)
 
-    local show_hero = self.active_tab ~= "keys" or self.keys_list or avail_h >= Theme.dp(385)
+    local show_hero = self.active_tab ~= "keys" or avail_h >= Theme.dp(385)
     if not show_hero then
         fixed_h = fixed_h - hero_card:getSize().h - gap
         avail_h = sh - fixed_h
@@ -3008,7 +2921,6 @@ function PanelDialog:rebuildLayout()
         tab = self.active_tab,
         dev_per_page = self.dev_per_page,
         ai_per_page = self.ai_per_page,
-        key_per_page = self.key_per_page,
         avail_h = avail_h,
     }
 end

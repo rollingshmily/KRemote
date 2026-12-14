@@ -25,6 +25,14 @@ local columns = {
     },
 }
 
+-- White-ring bounding boxes for the four directional chevrons in g9n9n.svg.
+local direction_masks = {
+    up    = { 44, 17, 12, 8 },
+    down  = { 44, 77, 12, 8 },
+    left  = { 16, 45, 8, 12 },
+    right = { 76, 45, 8, 12 },
+}
+
 local function round(n) return math.floor(n + 0.5) end
 
 -- Draw the diagonal in horizontal runs, one per scanline.
@@ -52,16 +60,33 @@ local function newMap(width, height, selected, binding)
     local label_w = math.min(round(width * 0.315), Theme.dp(220))
     local gap = Theme.dp(4)
     local keys, selectable = {}, {}
+    local hidden_dir, hidden_masks = {}, {}
     local function addCell(w, h, callback, id)
         local cell = Widgets.tap_cell(w, h, callback, id)
         map[#map+1] = cell
         return cell
     end
     for side, column in ipairs(columns) do
-        local slot = (height - 2*gap) / #column
-        for row, key in ipairs(column) do
+        local visible = {}
+        for _, key in ipairs(column) do
             local id, name, kx, ky, radius = unpack(key)
             local action, callback, gesture = binding(id)
+            if action then
+                visible[#visible+1] = {
+                    id = id, name = name, kx = kx, ky = ky, radius = radius,
+                    action = action, callback = callback, gesture = gesture,
+                }
+            else
+                hidden_dir[id] = true
+                if direction_masks[id] then
+                    hidden_masks[#hidden_masks+1] = direction_masks[id]
+                end
+            end
+        end
+        local slot = (height - 2*gap) / math.max(1, #visible)
+        for row, entry in ipairs(visible) do
+            local id, name, kx, ky, radius = entry.id, entry.name, entry.kx, entry.ky, entry.radius
+            local action, callback, gesture = entry.action, entry.callback, entry.gesture
             local volume = id == "volume_up" or id == "volume_down"
             local direction = id == "up" or id == "down" or id == "left" or id == "right"
             local cell_h = math.min(math.floor(slot)-gap, Theme.dp(54))
@@ -94,14 +119,19 @@ local function newMap(width, height, selected, binding)
         self.dimen.x, self.dimen.y = x, y
         local stroke = math.max(1, px(1.3))
         face:paintTo(bb, x+left, y+top)
+        for _, m in ipairs(hidden_masks) do
+            local mx1, my1 = left + px(m[1]), top + px(m[2])
+            local mx2, my2 = left + px(m[1] + m[3]), top + px(m[2] + m[4])
+            bb:paintRect(x + mx1, y + my1, mx2 - mx1, my2 - my1, Theme.color.paper)
+        end
         for _, k in ipairs(keys) do
             local lx, ly, cx, cy = x+k.lx, y+k.ly, x+k.kx, y+k.ky
             local sign = k.side == 1 and -1 or 1
             local start = k.side == 1 and lx+label_w or lx
             local sy = ly + math.floor(k.h/2)
             local ax, ay = cx + sign*(k.r + px(1)), cy
-            -- Approach OK from below the left chevron, even on wide screens.
-            if k.id == "ok" then ax, ay = cx-px(14), cy+px(11) end
+            -- Approach OK from below the left chevron when the left chevron is shown.
+            if k.id == "ok" and not hidden_dir.left then ax, ay = cx-px(14), cy+px(11) end
             local active = selected == k.id
             leader(bb, start, sy, ax, ay, active and ink or Theme.color.faint, active and stroke or 1)
             if active then

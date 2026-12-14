@@ -32,7 +32,7 @@
     "stream": true,
     "profiles": []
   },
-  "key_map_version": 4,
+  "key_map_version": 5,
   "key_map": {
     "down:click": "KRemoteNextHighlight",
     "up:click": "KRemotePrevHighlight",
@@ -50,7 +50,7 @@
     "netflix:click": "ShowToc",
     "mute:click": "ShowToc",
     "mute:long": "Dispatcher:book_description",
-    "input:click": "Dispatcher:toggle_bookmark",
+    "input:click": "KRemoteToggleCursor",
     "input:long": "Screenshot",
     "power:click": "ShowMenu",
     "power:long": "RequestSuspend"

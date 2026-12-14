@@ -883,19 +883,28 @@ do
     check(countBindings(cells, "long") == 10, "all ten long-press bindings present")
 end
 cells["map_gesture:long"]:onTapKRemoteCell()
+local painted_texts_long = {}
+local orig_text_paint = TextWidget.paintTo
+TextWidget.paintTo = function(self, bb, x, y)
+    painted_texts_long[#painted_texts_long + 1] = tostring(self.text or "")
+    return orig_text_paint(self, bb, x, y)
+end
 panel:paintTo(mock_bb, 0, 0)
+TextWidget.paintTo = orig_text_paint
 cells = collectTapCells(panel)
 check(cells["map_key:ok:long"] and not cells["map_key:down:long"], "only editable long presses expose bindings")
+check(cells["keys_view"] == nil and cells["keys_next"] == nil, "list view removed, keeping only remote diagram view")
+do
+    local joined = table.concat(painted_texts_long, " | ")
+    check(not joined:find("上键", 1, true) and not joined:find("下键", 1, true)
+        and not joined:find("左键", 1, true) and not joined:find("右键", 1, true)
+        and not joined:find("仅可配置单击", 1, true),
+        "long-press diagram hides D-pad labels and disabled placeholders")
+end
 cells["remote_key:ok"]:onTapKRemoteCell()
 local long_picker = UIManager_obj:getNthTopWidget(1)
 check(long_picker.title:find("OK 键 · 长按", 1, true), "physical target opens correct long press")
 long_picker:close()
-cells["keys_view"]:onTapKRemoteCell()
-panel:paintTo(mock_bb, 0, 0)
-cells = collectTapCells(panel)
-check(cells["keys_next"] and not cells["remote_key:ok"], "paged list remains available")
-cells["keys_view"]:onTapKRemoteCell()
-panel:paintTo(mock_bb, 0, 0)
 collectTapCells(panel)["map_gesture:click"]:onTapKRemoteCell()
 panel:paintTo(mock_bb, 0, 0)
 cells = collectTapCells(panel)

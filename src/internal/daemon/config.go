@@ -113,7 +113,7 @@ func DefaultKeyMap() map[string]string {
 		"netflix:click":     "ShowToc",
 		"mute:click":        "ShowToc",
 		"mute:long":         "Dispatcher:book_description",
-		"input:click":       "Dispatcher:toggle_bookmark",
+		"input:click":       "KRemoteToggleCursor",
 		"input:long":        "Screenshot",
 		"power:click":       "ShowMenu",
 		"power:long":        "RequestSuspend",
@@ -154,7 +154,7 @@ func DefaultConfig(dataDir string) Config {
 			Stream:      true,
 			Profiles:    llm.ProfileList{},
 		},
-		KeyMapVersion: 4,
+		KeyMapVersion: 5,
 		KeyMap:        DefaultKeyMap(),
 	}
 }
@@ -230,7 +230,7 @@ func (c Config) WithDefaults(fallbackDataDir string) Config {
 	}
 	if c.KeyMap == nil {
 		c.KeyMap = DefaultKeyMap()
-		c.KeyMapVersion = 4
+		c.KeyMapVersion = 5
 	} else {
 		if c.KeyMapVersion < 2 {
 			if len(c.KeyMap) > 0 {
@@ -270,6 +270,15 @@ func (c Config) WithDefaults(fallbackDataDir string) Config {
 				}
 			}
 			c.KeyMapVersion = 4
+		}
+		if c.KeyMapVersion < 5 {
+			if len(c.KeyMap) > 0 {
+				// 信源/星号键单击默认改为开关遥控光标选词/选句（仅升级未改动的旧默认 toggle_bookmark，保留自定义或主动留空）
+				if c.KeyMap["input:click"] == "Dispatcher:toggle_bookmark" {
+					c.KeyMap["input:click"] = "KRemoteToggleCursor"
+				}
+			}
+			c.KeyMapVersion = 5
 		}
 	}
 	return c

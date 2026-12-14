@@ -563,10 +563,10 @@ func TestDefaultKeyMapMatchesPlugin(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(fresh.KeyMap) != 20 || fresh.KeyMap["netflix:click"] != "ShowToc" || packaged.KeyMapVersion != fresh.KeyMapVersion || !maps.Equal(fresh.KeyMap, packaged.KeyMap) {
+	if len(fresh.KeyMap) != 20 || fresh.KeyMap["netflix:click"] != "ShowToc" || fresh.KeyMap["input:click"] != "KRemoteToggleCursor" || packaged.KeyMapVersion != fresh.KeyMapVersion || !maps.Equal(fresh.KeyMap, packaged.KeyMap) {
 		t.Fatalf("inconsistent default maps: daemon %v, plugin %v", fresh.KeyMap, packaged.KeyMap)
 	}
-	existing := KeyMapDict{"home:click": "ToggleNightMode", "input:click": "KRemoteToggleCursor"}
+	existing := KeyMapDict{"home:click": "ToggleNightMode", "input:click": "ShowBookStatus"}
 	saved := Config{KeyMapVersion: 4, KeyMap: maps.Clone(existing)}
 	if got := saved.WithDefaults(dir).KeyMap; !maps.Equal(got, existing) {
 		t.Fatalf("upgrade changed custom or unbound keys: %v", got)
