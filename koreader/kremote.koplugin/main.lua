@@ -14,7 +14,6 @@ local ChoiceDialog = require("kremote_lib/ui_dialog")
 local Backend = require("kremote_lib/backend")
 local CursorNav = require("kremote_lib/cursor_nav")
 local EventServer = require("kremote_lib/event_server")
-local PanelDialog = require("kremote_lib/panel_dialog")
 local UINav = require("kremote_lib/ui_nav")
 local VoiceInject = require("kremote_lib/voice_inject")
 local LanInput = require("kremote_lib/lan_input")
@@ -180,11 +179,17 @@ function KRemote:init()
     }
 
     if self.backend:isDaemonRunningFast() then
-        if type(self.backend.needsBinaryUpgrade) == "function" and self.backend:needsBinaryUpgrade() then
+        local upgrade, suspended
+        if self.backend.needsBinaryUpgrade then
+            upgrade, suspended = self.backend:needsBinaryUpgrade()
+        end
+        if upgrade then
             logger.dbg("KRemote: upgrading running daemon binary in /tmp/kremote_run")
             pcall(function() self.backend:restartDaemon() end)
         end
-        EventServer.start(function() return self:getInjectPrefs() end)
+        self:startEventServer()
+        -- Recover a surviving daemon if KOReader was restarted while asleep.
+        if suspended then self.backend:setSuspended(false) end
     end
 
     registerDictionary(self.ui and self.ui.dictionary)
@@ -401,6 +406,7 @@ function KRemote:openPanel(tab)
         UIManager:close(self._active_panel)
     end
     local ok, panel_or_err = xpcall(function()
+        local PanelDialog = require("kremote_lib/panel_dialog")
         local panel = PanelDialog:new{
             active_tab = tab or "devices",
             plugin = self,
@@ -425,7 +431,7 @@ function KRemote:startEventServer()
     local ev_ok = EventServer.start(function() return self:getInjectPrefs() end)
     if not ev_ok and type(UIManager.scheduleIn) == "function" then
         UIManager:scheduleIn(0.6, function()
-            if self.backend and self.backend:isDaemonRunningFast() and not EventServer.isRunning() then
+            if not self._suspended and self.backend and self.backend:isDaemonRunningFast() and not EventServer.isRunning() then
                 EventServer.start(function() return self:getInjectPrefs() end)
             end
         end)
@@ -562,17 +568,24 @@ end
 
 function KRemote:onSuspend()
     LanInput.cancel()
-    -- Release standby lock during Kindle cover-close / power-button sleep so device suspends cleanly.
-    if EventServer.isRunning() then
-        self._resume_event_server = true
+    self._suspended = true
+    if EventServer.isRunning() or self.backend:isDaemonRunningFast() then
+        self.backend:setSuspended(true)
         EventServer.stop()
     end
 end
 
 function KRemote:onResume()
-    if (self._resume_event_server or (self.backend and self.backend:isDaemonRunningFast())) and not EventServer.isRunning() then
-        self._resume_event_server = nil
-        self:startEventServer()
+    self._suspended = nil
+    if not self.backend:isDaemonRunningFast() then return end
+    self:startEventServer()
+    if not self.backend:setSuspended(false) then
+        -- The daemon may still be thawing. Never re-arm it after a second suspend.
+        UIManager:scheduleIn(0.5, function()
+            if not self._suspended and EventServer.isRunning() then
+                self.backend:setSuspended(false)
+            end
+        end)
     end
 end
 

@@ -1,4 +1,3 @@
-local ASRProfiles = require("kremote_lib/asr_profiles")
 local http = require("socket.http")
 local ltn12 = require("ltn12")
 
@@ -24,7 +23,7 @@ local worker_ok, Worker = pcall(require, "kremote_lib/reading_worker")
 local Backend = {}
 Backend.__index = Backend
 
-Backend.VERSION = "v0.10.5"
+Backend.VERSION = "v0.10.7"
 Backend.API_BASE = "http://127.0.0.1:8765"
 Backend.DEFAULT_PID_FILE = "/tmp/kremote_run/kremote.pid"
 
@@ -264,7 +263,7 @@ function Backend:needsBinaryUpgrade()
     if type(st) == "table" and type(st.version) == "string" and st.version ~= "" and st.version ~= Backend.VERSION then
         return true
     end
-    return false
+    return false, type(st) == "table" and st.suspended == true
 end
 
 -- Never pass a GitHub token on the command line. The updater reads its own
@@ -413,6 +412,11 @@ function Backend:getStatus()
     return self:request("GET", "/status", nil, 0.35)
 end
 
+function Backend:setSuspended(sleep)
+    local result = self:request("POST", sleep and "/suspend" or "/resume", nil, 0.1)
+    return result and result.ok == true
+end
+
 function Backend:scan(duration_ms)
     return self:request("POST", "/scan?async=1", { duration_ms = duration_ms or 5000 }, 0.6)
 end
@@ -454,7 +458,7 @@ function Backend:loadLocalConfig()
             if not parsed.data_dir or parsed.data_dir == "" or isLegacyPluginRuntimeDir(parsed.data_dir) then
                 parsed.data_dir = self.data_dir
             end
-            return ASRProfiles.migrate(parsed)
+            return require("kremote_lib/asr_profiles").migrate(parsed)
         end
     end
     return {
@@ -502,7 +506,7 @@ function Backend:getConfig()
     if not self:isDaemonRunningFast() then return self:loadLocalConfig() end
     local cfg, err = self:request("GET", "/config", nil, 0.4)
     if cfg then
-        return ASRProfiles.migrate(cfg), nil
+        return require("kremote_lib/asr_profiles").migrate(cfg), nil
     end
     return self:loadLocalConfig(), err
 end

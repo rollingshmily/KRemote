@@ -3,7 +3,6 @@ package g9n9n
 import (
 	"encoding/binary"
 	"math"
-	"sort"
 )
 
 var imaStepTable = [89]int{
@@ -40,8 +39,7 @@ func (d *IMAADPCMDecoder) Reset(predictor, stepIndex int) {
 	d.StepIndex = clampInt(stepIndex, 0, 88)
 }
 
-func (d *IMAADPCMDecoder) Decode(data []byte) []int16 {
-	samples := make([]int16, 0, len(data)*2)
+func (d *IMAADPCMDecoder) appendPCM(samples []int16, data []byte) []int16 {
 	for _, b := range data {
 		samples = append(samples, d.decodeNibble(int(b>>4)))
 		samples = append(samples, d.decodeNibble(int(b&0x0F)))
@@ -84,11 +82,7 @@ func (p *PCMPostprocessor) Reset() {
 	p.preceding = 0
 }
 
-func (p *PCMPostprocessor) Process(input []int16, gainDB float64) []int16 {
-	return p.ProcessWithSmoothing(input, gainDB, true)
-}
-
-func (p *PCMPostprocessor) ProcessWithSmoothing(input []int16, gainDB float64, smooth bool) []int16 {
+func (p *PCMPostprocessor) processInPlace(input []int16, gainDB float64, smooth bool) {
 	if math.IsNaN(gainDB) || math.IsInf(gainDB, 0) {
 		gainDB = 0
 	}
@@ -99,7 +93,6 @@ func (p *PCMPostprocessor) ProcessWithSmoothing(input []int16, gainDB float64, s
 	}
 	gain := math.Pow(10.0, gainDB/20.0)
 	gainQ14 := int(math.Round(gain * 16384.0))
-	out := make([]int16, len(input))
 	for i, s := range input {
 		val := int(s)
 		filtered := val
@@ -127,9 +120,8 @@ func (p *PCMPostprocessor) ProcessWithSmoothing(input []int16, gainDB float64, s
 		} else {
 			scaled = (prod - 8192) >> 14
 		}
-		out[i] = int16(clampInt(scaled, -32768, 32767))
+		input[i] = int16(clampInt(scaled, -32768, 32767))
 	}
-	return out
 }
 
 // ATVVAudioDecoder accumulates ATVV ADPCM frames, applies control sync at frame boundaries, and decodes PCM.
@@ -137,6 +129,7 @@ type ATVVAudioDecoder struct {
 	decoder       IMAADPCMDecoder
 	post          PCMPostprocessor
 	pending       []byte
+	samples       []int16
 	hasSync       bool
 	syncPredictor int
 	syncStepIndex int
@@ -164,6 +157,7 @@ func (a *ATVVAudioDecoder) Synchronize(predictor, stepIndex int) {
 	}
 }
 
+// Append and Flush return borrowed PCM valid until the next decode.
 func (a *ATVVAudioDecoder) Append(data []byte, frameSize int) []int16 {
 	if frameSize < 1 || frameSize > 512 {
 		return nil
@@ -172,21 +166,15 @@ func (a *ATVVAudioDecoder) Append(data []byte, frameSize int) []int16 {
 	if len(a.pending) < frameSize {
 		return nil
 	}
-	var out []int16
+	a.samples = a.samples[:0]
 	off := 0
 	for len(a.pending)-off >= frameSize {
-		frame := a.pending[off : off+frameSize]
+		a.decodeFrame(a.pending[off : off+frameSize])
 		off += frameSize
-		out = append(out, a.decodeFrame(frame)...)
 	}
-	if off == len(a.pending) {
-		a.pending = a.pending[:0]
-	} else {
-		rem := len(a.pending) - off
-		copy(a.pending[:rem], a.pending[off:])
-		a.pending = a.pending[:rem]
-	}
-	return out
+	n := copy(a.pending, a.pending[off:])
+	a.pending = a.pending[:n]
+	return a.samples
 }
 
 func (a *ATVVAudioDecoder) Flush(frameSize int) []int16 {
@@ -194,12 +182,13 @@ func (a *ATVVAudioDecoder) Flush(frameSize int) []int16 {
 		a.pending = nil
 		return nil
 	}
-	frame := append([]byte(nil), a.pending...)
+	a.samples = a.samples[:0]
+	a.decodeFrame(a.pending)
 	a.pending = nil
-	return a.decodeFrame(frame)
+	return a.samples
 }
 
-func (a *ATVVAudioDecoder) decodeFrame(frame []byte) []int16 {
+func (a *ATVVAudioDecoder) decodeFrame(frame []byte) {
 	// Only apply causal binomial low-pass smoothing on 8 kHz narrowband streams (e.g. ZTKA-IR57).
 	// On native 16 kHz streams, (1,2,1)/4 attenuates 3–6 kHz Mandarin sibilants/aspirates by 3–17 dB.
 	smooth := a.SampleRate > 0 && a.SampleRate <= 8000
@@ -208,117 +197,17 @@ func (a *ATVVAudioDecoder) decodeFrame(frame []byte) []int16 {
 		pred := int(int16(binary.BigEndian.Uint16(frame[3:5])))
 		stepIdx := int(frame[5])
 		a.decoder.Reset(pred, stepIdx)
-		return a.post.ProcessWithSmoothing(a.decoder.Decode(frame[6:]), a.GainDB, true)
-	}
-	if a.hasSync && a.framesBefore == 0 {
+		frame, smooth = frame[6:], true
+	} else if a.hasSync && a.framesBefore == 0 {
 		a.decoder.Reset(a.syncPredictor, a.syncStepIndex)
 		a.hasSync = false
 	}
 	if a.framesBefore > 0 {
 		a.framesBefore--
 	}
-	return a.post.ProcessWithSmoothing(a.decoder.Decode(frame), a.GainDB, smooth)
-}
-
-// A second physical press can produce a very short full-scale pop in the
-// last packets of a hands-free stream. Limit only a clipped ending following
-// a quiet lead-in. Leave normal speech and the length of the clip intact.
-func attenuateStopClick(pcm []int16, sampleRate int) bool {
-	tail := sampleRate * 32 / 1000
-	lead := sampleRate * 40 / 1000
-	attack := sampleRate * 2 / 1000
-	if attack < 1 || len(pcm) < tail+lead+attack {
-		return false
-	}
-	for i := len(pcm) - tail; i < len(pcm); i++ {
-		if pcm[i] != -32768 && pcm[i] != 32767 {
-			continue
-		}
-		start := i - attack
-		peak := 1
-		for _, v := range pcm[start-lead : start] {
-			a := int(v)
-			if a < 0 {
-				a = -a
-			}
-			if a > peak {
-				peak = a
-			}
-		}
-		if peak > 2048 {
-			return false
-		}
-		// Ramp down ahead of the clip so the repair does not introduce a click.
-		gain := math.Max(512, float64(peak)*2) / 32768
-		for j := start; j < len(pcm); j++ {
-			g := gain
-			if j < i {
-				g = 1 - (1-gain)*float64(j-start)/float64(attack)
-			}
-			pcm[j] = int16(math.Round(float64(pcm[j]) * g))
-		}
-		return true
-	}
-	return false
-}
-
-// trimHandsFreeEdges leaves the speech samples and pauses inside an utterance
-// intact. Center each 20 ms window for measurement only: this remote can have
-// a large, slowly decaying DC offset even when nobody is speaking.
-func trimHandsFreeEdges(pcm []int16, sampleRate int) []int16 {
-	win := sampleRate / 50
-	if win < 1 || len(pcm)/win < 100 {
-		return pcm
-	}
-	levels := make([]float64, (len(pcm)+win-1)/win)
-	for i := range levels {
-		frame := pcm[i*win : min((i+1)*win, len(pcm))]
-		var sum, squares float64
-		for _, sample := range frame {
-			v := float64(sample)
-			sum += v
-			squares += v * v
-		}
-		n := float64(len(frame))
-		levels[i] = math.Sqrt(math.Max(0, squares/n-(sum/n)*(sum/n)))
-	}
-	ranked := append([]float64(nil), levels...)
-	sort.Float64s(ranked)
-	n := len(ranked)
-	floor := math.Max(16, ranked[n/5])
-	// Require a stable noise floor and multiple windows clearly above it.
-	// Flat noise, continuously changing background or faint-only clips
-	// provide too little evidence to shorten the recording.
-	if ranked[n*3/10] > 1.4*math.Max(16, ranked[n/10]) || ranked[n*95/100] < 2*floor {
-		return pcm
-	}
-	first, last, prev := -1, -1, -3
-	for i, level := range levels {
-		if level < 1.4*floor {
-			continue
-		}
-		// Two nearby active windows preserve even brief syllables. Keep
-		// strong isolated transients too; they could be a consonant.
-		if i-prev <= 2 {
-			if first < 0 {
-				first = prev
-			}
-			last = i
-		} else if level >= 4*floor {
-			if first < 0 {
-				first = i
-			}
-			last = i
-		}
-		prev = i
-	}
-	if first < 0 {
-		return pcm
-	}
-	pad := sampleRate * 8 / 10
-	start := max(0, first*win-pad)
-	end := min(len(pcm), (last+1)*win+pad)
-	return pcm[start:end]
+	start := len(a.samples)
+	a.samples = a.decoder.appendPCM(a.samples, frame)
+	a.post.processInPlace(a.samples[start:], a.GainDB, smooth)
 }
 
 // TrimSilence removes leading/trailing near-silent audio (20ms RMS windows) keeping ~250ms padding,

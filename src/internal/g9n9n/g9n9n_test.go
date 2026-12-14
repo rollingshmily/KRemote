@@ -7,24 +7,6 @@ import (
 	"time"
 )
 
-func TestAttenuateStopClick(t *testing.T) {
-	const n = 16000
-	pcm := make([]int16, n)
-	pcm[n/2] = 32767
-	if attenuateStopClick(pcm, n) {
-		t.Fatal("clipping earlier in the recording should not change audio")
-	}
-	pcm[n-64] = -32768
-	pcm[n-600] = 4096
-	if attenuateStopClick(pcm, n) || pcm[n-64] != -32768 {
-		t.Fatal("loud preceding audio should protect a speech ending")
-	}
-	pcm[n-600] = 0
-	if !attenuateStopClick(pcm, n) || pcm[n-64] != -512 || pcm[n/2] != 32767 {
-		t.Fatal("only the clipped ending after quiet audio should be attenuated")
-	}
-}
-
 func TestHIDParserAllBatches(t *testing.T) {
 	// 1) G9N9N 0x0110 / 26.2 (2-byte payload) and 26.7 (1-byte short payload)
 	p := NewHIDParser(IndexedConsumerDescriptor)
@@ -66,6 +48,19 @@ func TestHIDParserAllBatches(t *testing.T) {
 		evs, ok = pJieli.ParseReport(rid, []byte{0x00, 0x00})
 		if !ok || len(evs) != 1 || evs[0] != (ButtonEvent{Button: BtnUp, Pressed: false}) {
 			t.Fatalf("Jieli 0x011B 2-byte release failed on rid=%d: ok=%v evs=%+v", rid, ok, evs)
+		}
+	}
+
+	for _, usage := range []uint16{0x019E, 0x0030, 0x0032, 0x0034} {
+		for _, down := range []bool{true, false} {
+			var report [2]byte
+			if down {
+				binary.LittleEndian.PutUint16(report[:], usage)
+			}
+			events, ok := pJieli.ParseReport(2, report[:])
+			if !ok || len(events) != 1 || events[0] != (ButtonEvent{Button: BtnPower, Pressed: down}) {
+				t.Fatalf("power usage %#x down=%v: %v", usage, down, events)
+			}
 		}
 	}
 

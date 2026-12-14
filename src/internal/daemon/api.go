@@ -11,6 +11,8 @@ import (
 func (d *Daemon) buildHTTPHandler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/status", d.handleStatus)
+	mux.HandleFunc("/suspend", d.handlePower)
+	mux.HandleFunc("/resume", d.handlePower)
 	mux.HandleFunc("/scan", d.handleScan)
 	mux.HandleFunc("/pair", d.handlePair)
 	mux.HandleFunc("/connect", d.handleConnect)
@@ -43,6 +45,15 @@ func (d *Daemon) handleStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, d.Status())
+}
+
+func (d *Daemon) handlePower(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
+	d.setSuspended(r.URL.Path == "/suspend")
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
 func (d *Daemon) handleCancelTask(w http.ResponseWriter, r *http.Request) {

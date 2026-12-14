@@ -354,9 +354,6 @@ local function activateTouchMenuTab(top, tm, nx)
     UIManager:setDirty(shrunk and "all" or top, "ui", rect)
     -- Match the touch path's completed frame before processing the next key.
     if UIManager.forceRePaint then UIManager:forceRePaint() end
-    if logger and logger.info then
-        logger.info("KRemote: menu tab preview", nx, "rows", #(tm.layout or {}))
-    end
     return true
 end
 
@@ -2785,25 +2782,6 @@ function M.handleRemoteKey(top, btn, gesture)
                 end
             end
         end
-    end
-
-    if logger and type(logger.info) == "function" then
-        pcall(function()
-            local bm = primary_nav_row and getNavSlotMeta(top, primary_nav_row) or nil
-            local n_nav = primary_nav_row and #getPrimaryNavItems(primary_nav_row) or 0
-            logger.info(string.format(
-                "KRemote ui_nav: btn=%s/%s top=%s targets=%d rows=%d nav=%s(inst=%s,n=%d,act=%s) mode=%s/%s cur=%s",
-                tostring(btn), tostring(gesture or "click"),
-                tostring(top.name or (isMainHostWidget(top) and "MainHost" or "Widget")),
-                #targets, #rows,
-                tostring(primary_nav_row and primary_nav_row.primary_nav_pos or "none"),
-                tostring(primary_nav_row and primary_nav_row.instant_tab_nav or false),
-                n_nav,
-                tostring(bm and bm.active_id or (top.active or "nil")),
-                tostring(ptr.nav_mode or "nil"), tostring(ptr.nav_pos or "nil"),
-                tostring(cur and (cur.tz_id or (ri .. ":" .. ci)) or "nil")
-            ))
-        end)
     end
 
     -- A touch-only paginated sheet consumes one horizontal press per swipe,

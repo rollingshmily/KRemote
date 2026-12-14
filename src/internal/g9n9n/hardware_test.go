@@ -101,3 +101,44 @@ func TestOriginal0110HandsFreePlaybackFallsBackToCapture0C01(t *testing.T) {
 	s.HandleControl([]byte{0x0C, 0x01})
 	wantMicCommand(t, cmds, 0x0C, 0x01)
 }
+
+func TestJieliLiveAndFileCapture(t *testing.T) {
+	for _, live := range []bool{true, false} {
+		s := NewATVVSession(nil, nil)
+		s.Jieli011B, s.CompatHoldOnly = true, true
+		s.MinDuration = 350 * time.Millisecond
+		received, completed := 0, false
+		s.BeginCapture = func(rate int) *VoiceCapture {
+			capture := &VoiceCapture{}
+			if live {
+				capture.Push = func(p []int16) { received += len(p) }
+			}
+			capture.Complete = func(wav []byte, dur time.Duration, _ bool) {
+				completed = true
+				if dur != 120*time.Second {
+					t.Fatal(dur)
+				}
+				if live {
+					if received != 120*rate || wav != nil {
+						t.Fatal("missing samples or redundant WAV")
+					}
+				} else if len(wav) != 44+120*rate*2 || string(wav[:4]) != "RIFF" {
+					t.Fatalf("invalid file length %d", len(wav))
+				}
+			}
+			return capture
+		}
+		s.streaming = true
+		chunk := make([]int16, 320)
+		for i := 0; i < 6000; i++ {
+			s.addSamplesLocked(chunk)
+			if live && i >= 17 && cap(s.pcmBuf) != 0 {
+				t.Fatal("live PCM retained")
+			}
+		}
+		s.finishStream("test")
+		if !completed || s.sampleCount != 0 || s.pcmBuf != nil {
+			t.Fatal("unfinished recording")
+		}
+	}
+}

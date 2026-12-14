@@ -38,6 +38,7 @@ type ScanCandidate struct {
 type RuntimeStatus struct {
 	Version            string                  `json:"version"`
 	BTReady            bool                    `json:"bt_ready"`
+	Suspended          bool                    `json:"suspended,omitempty"`
 	LocalBTAddr        string                  `json:"local_bt_addr,omitempty"`
 	Connected          bool                    `json:"connected"`
 	DeviceAddress      string                  `json:"device_address,omitempty"`
@@ -270,6 +271,8 @@ type Daemon struct {
 	taskOK         *bool
 	scanResults    []ScanCandidate
 	manualHold     bool
+	suspended      bool
+	autoCancel     context.CancelFunc
 	scanning       bool
 	reconnStarted  bool
 	stopReconnCh   chan struct{}
@@ -280,7 +283,7 @@ type Daemon struct {
 
 func NewDaemon(version, configPath string, cfg Config) *Daemon {
 	if version == "" {
-		version = "v0.10.5"
+		version = "v0.10.7"
 	}
 	cfg = cfg.WithDefaults(filepath.Dir(configPath))
 	logPath, mirrorPath := resolveLogPaths(cfg.DataDir)
@@ -327,7 +330,10 @@ func (d *Daemon) koWorker() {
 		case <-d.stopReconnCh:
 			return
 		case fn := <-d.koQueue:
-			if fn != nil {
+			d.stateMu.Lock()
+			asleep := d.suspended
+			d.stateMu.Unlock()
+			if !asleep && fn != nil {
 				fn()
 			}
 		}
@@ -472,6 +478,7 @@ func (d *Daemon) initBluetooth(ctx context.Context) error {
 func (d *Daemon) Stop(ctx context.Context) {
 	d.closeOnce.Do(func() {
 		close(d.stopReconnCh)
+		d.setSuspended(true)
 		d.DisconnectActive(ctx, true)
 		d.gestures.Reset()
 
@@ -524,7 +531,9 @@ func (d *Daemon) koClient() *KOReaderClient {
 }
 
 func (d *Daemon) UpdateConfig(next Config) error {
+	d.cfgMu.RLock()
 	fallbackDir := d.cfg.DataDir
+	d.cfgMu.RUnlock()
 	if d.ConfigPath != "" {
 		cfgDir := filepath.Dir(d.ConfigPath)
 		if cfgDir != "" && !isLegacyPluginRuntimeDir(cfgDir) {
@@ -549,6 +558,7 @@ func (d *Daemon) UpdateConfig(next Config) error {
 		d.activeATVV.SetGainDB(next.VoiceGainDB)
 	}
 	d.stateMu.Unlock()
+	d.wakeReconnect()
 	d.logger.Logf("[Config] updated (preset=%s, voice_mode=%s)", next.ASR.Preset, next.VoiceMode)
 	return nil
 }
@@ -579,6 +589,7 @@ func (d *Daemon) Status() RuntimeStatus {
 	st := RuntimeStatus{
 		Version:            d.Version,
 		BTReady:            d.btReady,
+		Suspended:          d.suspended,
 		Connected:          d.activeLink != nil,
 		DeviceAddress:      d.activeAddr,
 		DeviceName:         d.activeName,
@@ -645,10 +656,7 @@ func (d *Daemon) Scan(ctx context.Context, dur time.Duration) ([]ScanCandidate, 
 	// Cancel any background LE_Create_Connection so HCI_LE_Set_Scan_Parameters never hits 0x0C Command Disallowed.
 	d.cancelPendingConnect()
 	d.connectMu.Lock()
-	defer func() {
-		d.connectMu.Unlock()
-		d.wakeReconnect()
-	}()
+	defer d.finishManualOperation()
 
 	d.stateMu.Lock()
 	hci := d.hci
@@ -723,9 +731,18 @@ func (d *Daemon) Scan(ctx context.Context, dur time.Duration) ([]ScanCandidate, 
 	return out, nil
 }
 
+// Re-evaluate auto-connect after a manual operation, even when it failed.
+func (d *Daemon) finishManualOperation() {
+	d.connectMu.Unlock()
+	d.wakeReconnect()
+}
+
 func (d *Daemon) cancelPendingConnect() {
 	d.stateMu.Lock()
 	cancel := d.connCancel
+	if d.autoCancel != nil {
+		cancel = d.autoCancel
+	}
 	d.stateMu.Unlock()
 	if cancel != nil {
 		cancel()
@@ -739,7 +756,7 @@ func (d *Daemon) PairDevice(ctx context.Context, addrStr string, addrType uint8,
 	}
 	d.cancelPendingConnect()
 	d.connectMu.Lock()
-	defer d.connectMu.Unlock()
+	defer d.finishManualOperation()
 
 	pairCtx, pairCancel := context.WithCancel(ctx)
 	d.stateMu.Lock()
@@ -803,50 +820,32 @@ func (d *Daemon) PairDevice(ctx context.Context, addrStr string, addrType uint8,
 	return nil
 }
 
+type connectMode int
+
+const (
+	manualConnect connectMode = iota
+	fastReconnect
+	idleReconnect
+)
+
 func (d *Daemon) ConnectDevice(ctx context.Context, addrStr string, addrType uint8) error {
-	return d.connectDevice(ctx, addrStr, addrType, true, false)
-}
-
-func (d *Daemon) tryAutoReconnect(ctx context.Context, addrStr string, addrType uint8) error {
-	if !d.connectMu.TryLock() {
-		return nil
-	}
-	defer d.connectMu.Unlock()
-
-	d.stateMu.Lock()
-	busy := d.activeLink != nil || d.manualHold || d.scanning || !d.btReady
-	d.stateMu.Unlock()
-	if busy {
-		return nil
-	}
-	return d.connectDeviceLocked(ctx, addrStr, addrType, true)
-}
-
-func (d *Daemon) connectDevice(ctx context.Context, addrStr string, addrType uint8, interrupt bool, silentTimeout bool) error {
-	if interrupt {
-		d.cancelPendingConnect()
-	}
+	d.cancelPendingConnect()
 	d.connectMu.Lock()
-	defer d.connectMu.Unlock()
-	return d.connectDeviceLocked(ctx, addrStr, addrType, silentTimeout)
-}
-
-func (d *Daemon) connectDeviceLocked(ctx context.Context, addrStr string, addrType uint8, silentTimeout bool) error {
-	cfg := d.GetConfig()
-	name := ""
-	if addrStr == "" && len(cfg.Devices) > 0 {
-		addrStr = cfg.Devices[0].Address
-		addrType = cfg.Devices[0].AddrType
-		name = cfg.Devices[0].Name
-	} else {
-		for _, dev := range cfg.Devices {
-			if strings.EqualFold(dev.Address, addrStr) {
-				addrType = dev.AddrType
-				name = dev.Name
-				break
-			}
+	defer d.finishManualOperation()
+	target := PairedDevice{Address: addrStr, AddrType: addrType}
+	d.cfgMu.RLock()
+	for _, dev := range d.cfg.Devices {
+		if addrStr == "" || strings.EqualFold(dev.Address, addrStr) {
+			target = dev
+			break
 		}
 	}
+	d.cfgMu.RUnlock()
+	return d.connectDeviceLocked(ctx, target, manualConnect)
+}
+
+func (d *Daemon) connectDeviceLocked(ctx context.Context, target PairedDevice, mode connectMode) error {
+	addrStr, addrType, name := target.Address, target.AddrType, target.Name
 	if addrStr == "" {
 		return errors.New("no paired device configured")
 	}
@@ -887,7 +886,6 @@ func (d *Daemon) connectDeviceLocked(ctx context.Context, addrStr string, addrTy
 	}
 
 	// Only reserve time for an RPA rotation scan if the peer actually uses a Resolvable Private Address.
-	// Fixed public addresses (like 0x011B 4C:CC:52:xx:xx:xx) keep continuous LE_Create_Connection active with zero gap!
 	mayRotateRPA := addr.IsResolvablePrivate()
 	if keys, ok := d.keyStore.Get(addr); ok && keys.IRKHex != "" && addrType != ble.AddrPublic {
 		mayRotateRPA = true
@@ -903,7 +901,11 @@ func (d *Daemon) connectDeviceLocked(ctx context.Context, addrStr string, addrTy
 		}
 	}
 	attemptCtx, attemptCancel := context.WithTimeout(connCtx, connTimeout)
-	link, err := hci.Connect(attemptCtx, addr, addrType)
+	connect := hci.Connect
+	if mode == idleReconnect {
+		connect = hci.ConnectLowDuty
+	}
+	link, err := connect(attemptCtx, addr, addrType)
 	attemptCancel()
 	if err != nil && mayRotateRPA && isRetryableConnectTimeout(err) && connCtx.Err() == nil {
 		if altAddr, altType, found := d.findRotatedPeerAddr(connCtx, addr, name); found {
@@ -916,7 +918,7 @@ func (d *Daemon) connectDeviceLocked(ctx context.Context, addrStr string, addrTy
 		}
 	}
 	if err != nil {
-		if !silentTimeout || (!errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, context.Canceled)) {
+		if mode == manualConnect || (!errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, context.Canceled)) {
 			if errors.Is(err, context.DeadlineExceeded) {
 				d.setLastError("未收到遥控器广播，请按遥控器任意键唤醒")
 			} else if !errors.Is(err, context.Canceled) {
@@ -1300,8 +1302,8 @@ func (d *Daemon) setupLinkSession(ctx context.Context, link *ble.Link, smp *ble.
 				capture.Push = stream.Push
 				capture.Abort = stream.Abort
 			}
-			capture.Complete = func(wav []byte, dur time.Duration, handsFree bool) {
-				go d.processVoiceWAV(wav, dur, atvvSess.Jieli011B && handsFree, speech, stream)
+			capture.Complete = func(wav []byte, dur time.Duration, _ bool) {
+				go d.recognizeVoice(wav, dur, speech, stream)
 			}
 			return capture
 		}
@@ -1551,28 +1553,20 @@ func (d *Daemon) warmupASR() {
 	d.ASRClient.Warmup(ctx, cfg.ASR)
 }
 
-func (d *Daemon) processVoiceWAV(wav []byte, dur time.Duration, jieliHandsFree bool, speech asr.Config, stream *asr.Stream) {
+func (d *Daemon) recognizeVoice(wav []byte, dur time.Duration, speech asr.Config, stream *asr.Stream) {
 	d.setVoiceState("recognizing", "正在识别语音...")
-	if jieliHandsFree && stream == nil {
-		// Allow 0x011B's in-flight BLE notifications (40–150 ms after MIC_CLOSE) to drain
-		// so Kindle's shared 2.4 GHz MTK radio can transmit the WAV upload without contention.
-		time.Sleep(120 * time.Millisecond)
-	}
-
 	start := time.Now()
-	// Hands-free dictation is interactive. Honor its configured deadline even
-	// when a long clip would otherwise extend the upload window.
 	budget := time.Duration(speech.TimeoutS) * time.Second
 	if budget <= 0 {
 		budget = 20 * time.Second
 	}
-	if !jieliHandsFree && stream == nil {
+	if stream == nil {
 		adaptive := 2 * (15*time.Second + time.Duration(len(wav)/6000)*time.Second)
 		budget = min(150*time.Second, max(budget+2*time.Second, adaptive))
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), budget)
 	defer cancel()
-	d.logger.Logf("[ASR] %s %dKB WAV (audio=%v, jieli_hands_free=%t, budget=%v)", speech.Preset, len(wav)/1024, dur.Round(10*time.Millisecond), jieliHandsFree, budget)
+	d.logger.Logf("[ASR] %s live=%t audio=%v budget=%v", speech.Preset, stream != nil, dur.Round(10*time.Millisecond), budget)
 	var text string
 	var err error
 	if stream != nil {
@@ -1584,8 +1578,8 @@ func (d *Daemon) processVoiceWAV(wav []byte, dur time.Duration, jieliHandsFree b
 	if err != nil {
 		d.setLastError(err.Error())
 		d.logger.Logf("[ASR] Error (%dms): %v", elapsed, err)
-		if jieliHandsFree && errors.Is(err, context.DeadlineExceeded) {
-			d.setVoiceState("error", fmt.Sprintf("已录音 %.1f 秒，识别请求在 %d 秒内未完成", dur.Seconds(), speech.TimeoutS))
+		if errors.Is(err, context.DeadlineExceeded) {
+			d.setVoiceState("error", fmt.Sprintf("已录音 %.1f 秒，识别请求在 %d 秒内未完成", dur.Seconds(), int(budget.Seconds())))
 		} else {
 			d.setVoiceState("error", "识别失败: "+err.Error())
 		}
@@ -1621,7 +1615,6 @@ func (d *Daemon) TriggerMappedAction(btn g9n9n.Button, g g9n9n.Gesture) error {
 	if strings.TrimSpace(action) == "" {
 		return nil
 	}
-	d.logger.Logf("[Key] %s -> %s", key, action)
 	if action == "KRemoteToggleMicrophone" {
 		d.stateMu.Lock()
 		session, ready := d.activeATVV, d.voiceReady
@@ -1659,7 +1652,7 @@ func (d *Daemon) TestASR(ctx context.Context) (string, int64, error) {
 func (d *Daemon) DisconnectActive(ctx context.Context, manual bool) {
 	d.cancelPendingConnect()
 	d.connectMu.Lock()
-	defer d.connectMu.Unlock()
+	defer d.finishManualOperation()
 	d.disconnectActiveLocked(ctx, manual)
 }
 
@@ -1734,51 +1727,86 @@ func (d *Daemon) wakeReconnect() {
 	}
 }
 
+// Suspension is transient and independent of a user-requested disconnect.
+// Cancel only background initiation, never a manual pairing or an active link.
+func (d *Daemon) setSuspended(sleep bool) {
+	d.stateMu.Lock()
+	changed := d.suspended != sleep
+	d.suspended = sleep
+	cancel := d.autoCancel
+	d.stateMu.Unlock()
+	if sleep && cancel != nil {
+		cancel()
+	}
+	if changed {
+		d.wakeReconnect()
+	}
+}
+
+func (d *Daemon) autoTarget() (PairedDevice, bool) {
+	d.cfgMu.RLock()
+	defer d.cfgMu.RUnlock()
+	for _, dev := range d.cfg.Devices {
+		if dev.AutoConnect {
+			return dev, true
+		}
+	}
+	return PairedDevice{}, false
+}
+
+// Only an unsuccessful connection needs a timer. Link loss, config changes,
+// resume and completion of manual operations signal the sleeping worker.
 func (d *Daemon) reconnectLoop() {
-	// Zero-gap continuous initiating: sleeping remotes (G9N9N / 0x011B) only advertise for ~1-2s when a button is pressed.
-	// Keeping HCI_LE_Create_Connection active with minimal 150ms turnaround guarantees instant wakeup reconnection.
-	waitDur := 150 * time.Millisecond
-	lastArmedAddr := ""
+	var retry <-chan time.Time
+	var lastAddr string
+	failures := 0
 	for {
 		select {
 		case <-d.stopReconnCh:
 			return
-		case <-time.After(waitDur):
+		case <-retry:
 		case <-d.reconnWakeCh:
+			failures = 0
 		}
-
+		retry = nil
+		target, ok := d.autoTarget()
+		if !ok || !d.connectMu.TryLock() {
+			continue
+		}
 		d.stateMu.Lock()
-		busy := d.activeLink != nil || d.manualHold || d.scanning || !d.btReady
+		if d.suspended || d.activeLink != nil || d.manualHold || d.scanning || !d.btReady {
+			d.stateMu.Unlock()
+			d.connectMu.Unlock()
+			continue
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		d.autoCancel = cancel
 		d.stateMu.Unlock()
-		if busy {
-			waitDur = 1200 * time.Millisecond
-			continue
-		}
-
-		cfg := d.GetConfig()
-		var target *PairedDevice
-		for i := range cfg.Devices {
-			if cfg.Devices[i].AutoConnect {
-				target = &cfg.Devices[i]
-				break
-			}
-		}
-		if target == nil {
-			waitDur = 2500 * time.Millisecond
-			continue
-		}
-		if !strings.EqualFold(lastArmedAddr, target.Address) {
-			lastArmedAddr = target.Address
+		if !strings.EqualFold(lastAddr, target.Address) {
+			lastAddr = target.Address
 			d.logger.Logf("[BT] Auto-reconnect armed for %s (%s)", target.Name, target.Address)
 		}
-
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		err := d.tryAutoReconnect(ctx, target.Address, target.AddrType)
+		start := time.Now()
+		mode := fastReconnect
+		if failures >= 3 {
+			mode = idleReconnect
+		}
+		err := d.connectDeviceLocked(ctx, target, mode)
 		cancel()
-		if err == nil {
-			waitDur = 800 * time.Millisecond
-		} else {
-			waitDur = 150 * time.Millisecond
+		d.stateMu.Lock()
+		d.autoCancel = nil
+		suspended := d.suspended
+		d.stateMu.Unlock()
+		d.connectMu.Unlock()
+		if err != nil && !suspended {
+			failures++
+			// Keep the gap short for remotes advertising for just 1–2s.
+			// Throttle immediate controller errors to avoid a tight retry loop.
+			delay := 150 * time.Millisecond
+			if time.Since(start) < time.Second {
+				delay = time.Second
+			}
+			retry = time.After(delay)
 		}
 	}
 }

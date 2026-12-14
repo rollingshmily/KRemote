@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -145,6 +146,8 @@ func TestDaemonEndToEndG9N9NToASRToKOReader(t *testing.T) {
 	defer asrSrv.Close()
 
 	// 3. Mock G9N9N BLE Peripheral over MemoryTransportPair
+	var outOfRange atomic.Bool
+	windows := make(chan uint16, 8)
 	hostTr, ctrlTr := ble.MemoryTransportPair()
 	defer hostTr.Close()
 	defer ctrlTr.Close()
@@ -224,7 +227,20 @@ func TestDaemonEndToEndG9N9NToASRToKOReader(t *testing.T) {
 						ev[14+len(ad)] = 0xD2
 						_, _ = ctrlTr.Write(ev)
 					}
+				case 0x200E:
+					sendCC(0)
+					windows <- 0
 				case 0x200D:
+					if outOfRange.Load() {
+						window := binary.LittleEndian.Uint16(pkt[6:8])
+						status := byte(0x0C)
+						if window == 24 {
+							status = 0
+						} // wait for cancellation
+						_, _ = ctrlTr.Write([]byte{0x04, 0x0F, 4, status, 1, pkt[1], pkt[2]})
+						windows <- window
+						continue
+					}
 					_, _ = ctrlTr.Write([]byte{0x04, 0x0F, 4, 0, 1, pkt[1], pkt[2]})
 					le := peerAddr.LEBytes()
 					_, _ = ctrlTr.Write([]byte{
@@ -401,7 +417,7 @@ func TestDaemonEndToEndG9N9NToASRToKOReader(t *testing.T) {
 		return hostTr, nil
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	if err := d.Start(ctx); err != nil {
 		t.Fatalf("Daemon.Start: %v", err)
@@ -450,6 +466,21 @@ func TestDaemonEndToEndG9N9NToASRToKOReader(t *testing.T) {
 		t.Fatalf("timed out waiting for voice text delivery")
 	}
 
+	power := func(sleep bool) {
+		t.Helper()
+		path := "/resume"
+		if sleep {
+			path = "/suspend"
+		}
+		res, err := http.Post("http://"+d.ControlAddr()+path, "application/json", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res.Body.Close()
+		if res.StatusCode != 200 || d.Status().Suspended != sleep {
+			t.Fatal("wrong power state")
+		}
+	}
 	// Verify reconnect via cached GATT + ReportRefs fast path
 	d.DisconnectActive(ctx, true)
 	deadline := time.Now().Add(time.Second)
@@ -458,6 +489,14 @@ func TestDaemonEndToEndG9N9NToASRToKOReader(t *testing.T) {
 			break
 		}
 		time.Sleep(10 * time.Millisecond)
+	}
+	power(true)
+	power(false)
+	d.stateMu.Lock()
+	held := d.manualHold
+	d.stateMu.Unlock()
+	if !held {
+		t.Fatal("resume undid manual disconnect")
 	}
 	if err := d.ConnectDevice(ctx, cands[0].Address, cands[0].AddrType); err != nil {
 		t.Fatalf("ConnectDevice (cached GATT) failed: %v", err)
@@ -475,6 +514,35 @@ func TestDaemonEndToEndG9N9NToASRToKOReader(t *testing.T) {
 		t.Fatalf("timed out waiting for highlight event after reconnect")
 	}
 	sendATT([]byte{0x1B, 0x15, 0x00, 0x00})
+	// A sleeping remote drops its link. After three failures the controller
+	// should scan at lower duty, and suspend must cancel that pending scan.
+	outOfRange.Store(true)
+	_, _ = ctrlTr.Write([]byte{0x04, 0x05, 4, 0, 0x40, 0, 0x08})
+	wantWindow := func(want uint16) {
+		t.Helper()
+		select {
+		case got := <-windows:
+			if got != want {
+				t.Fatalf("window got %d want %d", got, want)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatalf("no controller command for window %d", want)
+		}
+	}
+	for _, w := range []uint16{48, 48, 48, 24} {
+		wantWindow(w)
+	}
+	power(true)
+	wantWindow(0)
+	power(true)
+	d.wakeReconnect()
+	select {
+	case <-windows:
+		t.Fatal("auto reconnect during suspend")
+	case <-time.After(200 * time.Millisecond):
+	}
+	power(false)
+	wantWindow(48)
 	// Keep diagnostics useful without retaining dictated text.
 	if strings.Contains(strings.Join(d.Logs(), "\n"), "请帮我总结第三章的核心论点") {
 		t.Fatal("transcript written to diagnostic log")

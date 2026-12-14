@@ -30,29 +30,10 @@ local M = {
 local server
 local get_prefs_fn
 local bt_state_listener_fn
-local standby_prevented = false
 local recognizing_reader
 local recording_toast
 local pending_buffers = {}
 local pending_count = 0
-
-local function acquireStandbyLock()
-    if not standby_prevented and type(UIManager.preventStandby) == "function" then
-        local ok = pcall(UIManager.preventStandby, UIManager)
-        if ok then
-            standby_prevented = true
-        end
-    end
-end
-
-local function releaseStandbyLock()
-    if standby_prevented and type(UIManager.allowStandby) == "function" then
-        standby_prevented = false
-        pcall(UIManager.allowStandby, UIManager)
-    else
-        standby_prevented = false
-    end
-end
 
 local function clearPending(client)
     if client and pending_buffers[client] ~= nil then
@@ -435,13 +416,27 @@ end
 
 -- ReaderMenu does not suppress reentry. A second press closes the existing
 -- menu; opening a menu behind a modal can strand the underlying reader.
-local function canOpenMainMenu(top)
+local function toggleMainMenu(top, spec)
     local container, menu = findOpenMenuContainerOnStack()
     if menu then
         closeTouchMenuSafely(container, menu)
-        return false
+    elseif top and top.name == "homescreen" and top.covers_fullscreen then
+        -- SimpleUI overlays the file manager. Its Menu key uses the tap
+        -- handler, which is disabled when touch activation is swipe-only.
+        local fm = package.loaded["apps/filemanager/filemanager"]
+        local bar = fm and fm.instance and fm.instance.menu
+        if type(top.onScreenOpenMenu) == "function" and not (bar and bar.activation_menu == "swipe") then
+            top:onScreenOpenMenu()
+        elseif bar and type(bar.onShowMenu) == "function" then
+            bar:onShowMenu()
+        end
+    elseif isMainHostWidget(top) then
+        if spec then
+            DispatcherBridge.executeSpec(spec)
+        else
+            UIManager:sendEvent(Event:new("ShowMenu"))
+        end
     end
-    return isMainHostWidget(top)
 end
 
 local function dispatchRemoteAction(args, n, btn, gesture)
@@ -495,7 +490,7 @@ local function dispatchRemoteAction(args, n, btn, gesture)
     end
 
     if action == "ShowMenu" then
-        if canOpenMainMenu(top) then UIManager:sendEvent(Event:new("ShowMenu")) end
+        toggleMainMenu(top)
         return
     end
 
@@ -771,8 +766,9 @@ local function handleParsedHTTP(header_part, raw_body, client)
                         Notification:resetNotifySource()
                     end
                     if tryInterceptRemoteKey(btn, gesture) then return end
-                    if DispatcherBridge.catalogId(payload.spec) == "ShowMenu"
-                        and not canOpenMainMenu(getTopNonToastWidget()) then return end
+                    if DispatcherBridge.catalogId(payload.spec) == "ShowMenu" then
+                        return toggleMainMenu(getTopNonToastWidget(), payload.spec)
+                    end
                     DispatcherBridge.executeSpec(payload.spec)
                 end)
             end)
@@ -856,8 +852,7 @@ local function onSimpleTCPRequest(data, client)
     return handleParsedHTTP(header_part, raw_body, client)
 end
 
--- Native LuaSocket HTTP server implementing KOReader UIManager ZMQ interface (`waitEvent()`).
--- Unlike stock SimpleTCPServer, it reads both headers and full Content-Length POST bodies cleanly with zero hang risk.
+-- Only one partial request is retained. The daemon sends each message in one write.
 local NativeHTTPServer = {}
 NativeHTTPServer.__index = NativeHTTPServer
 NativeHTTPServer.MAX_PER_TICK = 3
@@ -928,11 +923,14 @@ function NativeHTTPServer:start()
     setSocketCloExec(srv)
     srv:settimeout(0)
     self.sock = srv
-    self.served_this_tick = 0
     return true
 end
 
 function NativeHTTPServer:stop()
+    if self.pending then
+        self.pending.client:close()
+        self.pending = nil
+    end
     if self.sock then
         pcall(self.sock.close, self.sock)
         self.sock = nil
@@ -947,68 +945,80 @@ function NativeHTTPServer:send(data, client)
 end
 
 function NativeHTTPServer:waitEvent()
-    if not self.sock then
-        return nil
+    if not self.sock then return end
+    local req = self.pending
+    if not req then
+        local client = self.sock:accept()
+        if not client then return end
+        client:settimeout(0)
+        req = { client = client, data = "", deadline = socket.gettime() + 0.3 }
     end
-    -- UIManager:processZMQs() keeps calling waitEvent() while it returns events; cap at 3 requests
-    -- per tick so a burst of remote key presses never starves e-ink repaint / touch input.
-    if (self.served_this_tick or 0) >= NativeHTTPServer.MAX_PER_TICK then
-        self.served_this_tick = 0
-        return nil
-    end
-    local client = self.sock:accept()
-    if not client then
-        self.served_this_tick = 0
-        return nil
-    end
-    self.served_this_tick = (self.served_this_tick or 0) + 1
-    -- Loopback peer (Go daemon) writes the whole request at once: 50ms is plenty and bounds UI stalls.
-    client:settimeout(0.05, "t")
-    local lines = {}
+    self.pending = nil
+    local client = req.client
+    -- Never wait on the UI thread, including when a sender stalls halfway.
     while true do
-        local line = client:receive("*l")
-        if not line then
-            pcall(client.close, client)
-            return nil
+        local chunk, err, partial = client:receive(8192)
+        req.data = req.data .. (chunk or partial or "")
+        if not req.header then
+            local start, last = req.data:find("\r?\n\r?\n")
+            if (start or #req.data) > 8192 then
+                client:close()
+                return
+            end
+            if start then
+                req.header = req.data:sub(1, start - 1)
+                req.data = req.data:sub(last + 1)
+                req.size = tonumber(req.header:lower():match("content%-length:%s*(%d+)")) or 0
+                if req.size > 65536 then
+                    self:send("HTTP/1.0 413 Payload Too Large\r\nConnection: close\r\n\r\n", client)
+                    return
+                end
+            end
         end
-        line = line:gsub("\r$", "")
-        if line == "" then
-            break
+        if req.header and #req.data >= req.size then
+            return handleParsedHTTP(req.header, req.data:sub(1, req.size), client)
         end
-        lines[#lines + 1] = line
-        if #lines > 64 then
-            pcall(client.close, client)
-            return nil
+        if not chunk then
+            if err == "timeout" and socket.gettime() < req.deadline then
+                self.pending = req
+            else
+                client:close()
+            end
+            return
         end
     end
-    local header_part = table.concat(lines, "\r\n")
-    local content_len = tonumber(header_part:match("[Cc]ontent%-[Ll]ength:%s*(%d+)")) or 0
-    local raw_body = ""
-    if content_len > 0 then
-        if content_len > 65536 then
-            self:send("HTTP/1.0 413 Payload Too Large\r\nContent-Length: 17\r\nConnection: close\r\n\r\nPayload too large", client)
-            return Event:new("InputEvent")
-        end
-        local chunk, _, partial = client:receive(content_len)
-        raw_body = chunk or partial or ""
+end
+
+-- Use a private timer instead of capping the entire UI loop at 50 ms via ZMQ.
+-- Poll faster for a short burst after input, then return to 10 checks/second.
+local function pollNative()
+    local current = server
+    if not current then return end
+    for i = 1, NativeHTTPServer.MAX_PER_TICK do
+        local event = current:waitEvent()
+        if not event then break end
+        current.active_until = socket.gettime() + 1
+        if i == 1 then UIManager.event_hook:execute("InputEvent") end
+        UIManager:handleInputEvent(event)
+        if current ~= server then return end
     end
-    return handleParsedHTTP(header_part, raw_body, client)
+    local active = current.active_until and socket.gettime() < current.active_until
+    UIManager:scheduleIn(current.pending and 0.01 or active and 0.03 or 0.1, pollNative)
 end
 
 function M.start(prefs_callback)
     get_prefs_fn = prefs_callback
     if server then
-        acquireStandbyLock()
         return true
     end
 
-    if ok_sock and type(socket) == "table" and type(socket.bind) == "function" then
+    if ok_sock and type(socket) == "table" and type(socket.bind) == "function"
+            and UIManager.event_hook and UIManager.handleInputEvent then
         local native = NativeHTTPServer:new(M.HOST, M.PORT)
         local ok, err = native:start()
         if ok then
             server = native
-            UIManager:insertZMQ(server)
-            acquireStandbyLock()
+            UIManager:scheduleIn(0.03, pollNative)
             logger.dbg("KRemote: native HTTP event server listening on", M.PORT)
             return true
         end
@@ -1028,7 +1038,6 @@ function M.start(prefs_callback)
         return false
     end
     UIManager:insertZMQ(server)
-    acquireStandbyLock()
     logger.dbg("KRemote: SimpleTCPServer event server listening on", M.PORT)
     return true
 end
@@ -1040,11 +1049,14 @@ function M.stop()
     pending_buffers = {}
     pending_count = 0
     pending_page_delta = 0
-    releaseStandbyLock()
     if not server then
         return
     end
-    UIManager:removeZMQ(server)
+    if getmetatable(server) == NativeHTTPServer then
+        UIManager:unschedule(pollNative)
+    else
+        UIManager:removeZMQ(server)
+    end
     server:stop()
     server = nil
 end

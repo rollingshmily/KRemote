@@ -101,11 +101,13 @@ func CommandMicExtend(version uint16, sessionID uint8) ([]byte, bool) {
 }
 
 const (
-	defaultPCMPrealloc = 16000 * 8
+	defaultPCMPrealloc = 16000 / 2
 	maxATVVPcmSamples  = 16000 * 130
 )
 
 // VoiceCapture is scoped to one utterance, including any hands-free reopen.
+// A non-nil Push consumes borrowed PCM synchronously. In this mode Complete
+// receives nil for WAV. Only file recognition keeps the full utterance.
 // BeginCapture, Push and Abort run on the audio path and must not block.
 type VoiceCapture struct {
 	Push     func([]int16)
@@ -117,7 +119,7 @@ type VoiceCapture struct {
 type ATVVSession struct {
 	BeginCapture     func(rate int) *VoiceCapture
 	capture          *VoiceCapture
-	forwarded        int
+	sampleCount      int
 	WriteControl     func([]byte) error
 	OnVoicePreparing func()
 	OnVoiceCancelled func()
@@ -323,7 +325,7 @@ func (s *ATVVSession) ToggleMappedMicrophone() error {
 	s.cancelUntil = time.Time{}
 	s.decoder.Reset()
 	s.decoder.SampleRate = s.caps.SampleRate
-	s.pcmBuf = s.pcmBuf[:0]
+	s.abortCaptureLocked()
 	s.mu.Unlock()
 	if s.OnVoicePreparing != nil {
 		s.OnVoicePreparing()
@@ -545,7 +547,6 @@ func (s *ATVVSession) HandleControl(data []byte) {
 		s.decoder.Reset()
 		s.decoder.SampleRate = s.caps.SampleRate
 		s.abortCaptureLocked()
-		s.pcmBuf = nil
 		s.mu.Unlock()
 		if s.OnVoiceError != nil {
 			s.OnVoiceError("遥控器拒绝打开麦克风")
@@ -602,15 +603,7 @@ func (s *ATVVSession) HandleAudio(data []byte) {
 	s.pktCount++
 	s.lastPacketAt = nowPkt
 	s.resetStallTimerLocked()
-	samples := s.decoder.Append(data, frameSz)
-	if len(samples) > 0 && len(s.pcmBuf) < maxATVVPcmSamples {
-		rem := maxATVVPcmSamples - len(s.pcmBuf)
-		if len(samples) > rem {
-			samples = samples[:rem]
-		}
-		s.pcmBuf = append(s.pcmBuf, samples...)
-		s.forwardLocked()
-	}
+	s.addSamplesLocked(s.decoder.Append(data, frameSz))
 	notifyStart := implicitStart || (!s.audioReceived && (s.mappedMic || s.Jieli011B))
 	if !s.audioReceived && s.Jieli011B {
 		s.Logf("[ATVV] first audio session=%d after %v", s.sessionID, time.Since(s.searchPressedAt).Round(time.Millisecond))
@@ -642,7 +635,7 @@ func (s *ATVVSession) tryReopenHandsFreeOnShortTap() bool {
 	if sr <= 0 {
 		sr = 16000
 	}
-	sampleCount := len(s.pcmBuf)
+	sampleCount := s.sampleCount
 	// Also count any buffered bytes not yet flushed as ~2 samples/byte
 	totalSamples := sampleCount + len(s.decoder.pending)*2
 	audioDur := time.Duration(totalSamples) * time.Second / time.Duration(sr)
@@ -659,7 +652,7 @@ func (s *ATVVSession) tryReopenHandsFreeOnShortTap() bool {
 	s.streaming = false
 	s.micOpened = true
 	s.stopTimersLocked()
-	s.pcmBuf = append(s.pcmBuf, s.decoder.Flush(s.caps.FrameSize)...)
+	s.addSamplesLocked(s.decoder.Flush(s.caps.FrameSize))
 	s.decoder.Reset()
 	s.decoder.SampleRate = s.caps.SampleRate
 	caps := s.caps
@@ -796,28 +789,44 @@ func (s *ATVVSession) abortCaptureLocked() {
 		s.capture.Abort()
 	}
 	s.capture = nil
-	s.forwarded = 0
+	s.sampleCount = 0
+	s.pcmBuf = nil
 }
 
-// Delay opening the network until the minimum clip length has been reached.
-// The first push includes all buffered audio, including the first syllable.
-func (s *ATVVSession) forwardLocked() {
-	if s.BeginCapture == nil || len(s.pcmBuf) == 0 {
+// Buffer the first syllable until the minimum duration. Once live recognition
+// starts, only the sample counter grows, including the final decoder tail.
+func (s *ATVVSession) addSamplesLocked(samples []int16) {
+	samples = samples[:min(len(samples), maxATVVPcmSamples-s.sampleCount)]
+	if len(samples) == 0 {
+		return
+	}
+	s.sampleCount += len(samples)
+	if s.capture != nil && s.capture.Push != nil {
+		s.capture.Push(samples)
+		return
+	}
+	// Double up to the recording limit instead of repeatedly copying long clips.
+	if s.sampleCount > cap(s.pcmBuf) {
+		size := min(maxATVVPcmSamples, max(defaultPCMPrealloc, s.sampleCount, 2*cap(s.pcmBuf)))
+		buf := make([]int16, len(s.pcmBuf), size)
+		copy(buf, s.pcmBuf)
+		s.pcmBuf = buf
+	}
+	s.pcmBuf = append(s.pcmBuf, samples...)
+	if s.capture != nil || s.BeginCapture == nil {
 		return
 	}
 	rate := s.caps.SampleRate
 	if rate <= 0 {
 		rate = 16000
 	}
-	if s.capture == nil {
-		if time.Duration(len(s.pcmBuf))*time.Second/time.Duration(rate) < s.MinDuration {
-			return
-		}
-		s.capture = s.BeginCapture(rate)
+	if time.Duration(s.sampleCount)*time.Second/time.Duration(rate) < s.MinDuration {
+		return
 	}
-	if s.capture != nil && s.capture.Push != nil && s.forwarded < len(s.pcmBuf) {
-		s.capture.Push(s.pcmBuf[s.forwarded:])
-		s.forwarded = len(s.pcmBuf)
+	s.capture = s.BeginCapture(rate)
+	if s.capture != nil && s.capture.Push != nil {
+		s.capture.Push(s.pcmBuf)
+		s.pcmBuf = nil
 	}
 }
 
@@ -833,7 +842,6 @@ func (s *ATVVSession) Shutdown() {
 	s.streaming = false
 	s.cancelUntil = time.Time{}
 	s.abortCaptureLocked()
-	s.pcmBuf = nil
 	s.decoder.Reset()
 	s.decoder.SampleRate = s.caps.SampleRate
 	s.mu.Unlock()
@@ -845,7 +853,7 @@ func (s *ATVVSession) beginStreamLocked() {
 	s.cancelUntil = time.Time{}
 	s.startedAt = time.Now()
 	s.audioReceived = false
-	if !s.handsFreeReopened || len(s.pcmBuf) == 0 {
+	if !s.handsFreeReopened || s.sampleCount == 0 {
 		s.pktCount = 0
 		s.lastPacketAt = time.Time{}
 		s.maxPacketGap = 0
@@ -853,11 +861,6 @@ func (s *ATVVSession) beginStreamLocked() {
 	}
 	if !s.handsFreeReopened {
 		s.abortCaptureLocked()
-		if cap(s.pcmBuf) < defaultPCMPrealloc {
-			s.pcmBuf = make([]int16, 0, defaultPCMPrealloc)
-		} else {
-			s.pcmBuf = s.pcmBuf[:0]
-		}
 	}
 	s.decoder.Reset()
 	s.decoder.SampleRate = s.caps.SampleRate
@@ -883,8 +886,11 @@ func (s *ATVVSession) resetStallTimerLocked() {
 	if s.StallTimeout <= 0 {
 		return
 	}
-	if s.stallTimer != nil {
-		s.stallTimer.Stop()
+	// Reuse the per-recording timer on the hot path. If its callback has
+	// already started, replace it so the identity check rejects that callback.
+	if s.stallTimer != nil && s.stallTimer.Stop() {
+		s.stallTimer.Reset(s.StallTimeout)
+		return
 	}
 	var timer *time.Timer
 	timer = time.AfterFunc(s.StallTimeout, func() {
@@ -1019,25 +1025,16 @@ func (s *ATVVSession) finishStreamBeforeResultLocked(reason string, beforeResult
 	s.cancelUntil = time.Time{}
 	s.stopTimersLocked()
 
-	tail := s.decoder.Flush(s.caps.FrameSize)
-	if len(tail) > 0 {
-		s.pcmBuf = append(s.pcmBuf, tail...)
-	}
-	s.forwardLocked()
-	capture := s.capture
-	s.capture = nil
-	s.forwarded = 0
-	pcm := append([]int16(nil), s.pcmBuf...)
-	if cap(s.pcmBuf) > 16000*30 {
-		s.pcmBuf = nil
-	} else {
-		s.pcmBuf = s.pcmBuf[:0]
-	}
+	s.addSamplesLocked(s.decoder.Flush(s.caps.FrameSize))
+	// Detach the file buffer before unlocking. A new recording can start
+	// while this one is being packaged without copying its entire PCM.
+	capture, pcm, count := s.capture, s.pcmBuf, s.sampleCount
+	s.capture, s.pcmBuf, s.sampleCount = nil, nil, 0
 	sr := s.caps.SampleRate
 	if sr <= 0 {
 		sr = 16000
 	}
-	dur := time.Duration(len(pcm)) * time.Second / time.Duration(sr)
+	dur := time.Duration(count) * time.Second / time.Duration(sr)
 	minDur := s.MinDuration
 	pkts, maxGap, slowGaps := s.pktCount, s.maxPacketGap, s.gapsOver40ms
 	s.mu.Unlock()
@@ -1046,8 +1043,8 @@ func (s *ATVVSession) finishStreamBeforeResultLocked(reason string, beforeResult
 	}
 
 	s.Logf("[ATVV] STREAM_STOP (%s): samples=%d duration=%v pkts=%d max_gap=%dms gaps_gt40ms=%d",
-		reason, len(pcm), dur, pkts, maxGap.Milliseconds(), slowGaps)
-	if dur < minDur || len(pcm) == 0 {
+		reason, count, dur, pkts, maxGap.Milliseconds(), slowGaps)
+	if dur < minDur || count == 0 {
 		if capture != nil && capture.Abort != nil {
 			capture.Abort()
 		}
@@ -1062,12 +1059,10 @@ func (s *ATVVSession) finishStreamBeforeResultLocked(reason string, beforeResult
 		}
 		return
 	}
-	if s.Jieli011B {
-		pcm, _ = EnhanceJieliVoicePCM(pcm, sr, handsFree && reason == "physical_stream_boundary")
-	} else if trimmed := TrimSilence(pcm, sr); len(trimmed) > 0 && len(trimmed) < len(pcm) {
-		pcm = trimmed
+	var wav []byte
+	if capture == nil || capture.Push == nil {
+		wav = EncodeWAV(TrimSilence(pcm, sr), sr)
 	}
-	wav := EncodeWAV(pcm, sr)
 	if capture != nil && capture.Complete != nil {
 		capture.Complete(wav, dur, handsFree)
 	} else if s.OnVoiceResult != nil {

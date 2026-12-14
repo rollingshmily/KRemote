@@ -199,11 +199,11 @@ type HCI struct {
 	cmdTokens chan struct{}
 	pending   map[uint16]chan cmdResult
 
-	aclMTU    int
-	aclSem    chan struct{}
-	aclMu     sync.Mutex
-	inFlight  map[uint16]int
-	reasm     map[uint16]*l2capReassembly
+	aclMTU   int
+	aclSem   chan struct{}
+	aclMu    sync.Mutex
+	inFlight map[uint16]int
+	reasm    map[uint16]*l2capReassembly
 
 	scanMu sync.RWMutex
 	scanCb func(AdvReport)
@@ -523,6 +523,19 @@ func (h *HCI) Scan(ctx context.Context, cb func(AdvReport)) error {
 }
 
 func (h *HCI) Connect(ctx context.Context, peer Addr, peerType uint8) (*Link, error) {
+	return h.connect(ctx, peer, peerType, 48) // 30 ms per 60 ms
+}
+
+// ConnectLowDuty narrows only the search window. The established link keeps
+// the same timing for voice and key events as a normal connection.
+func (h *HCI) ConnectLowDuty(ctx context.Context, peer Addr, peerType uint8) (*Link, error) {
+	return h.connect(ctx, peer, peerType, 24) // 15 ms per 60 ms
+}
+
+func (h *HCI) connect(ctx context.Context, peer Addr, peerType uint8, window uint16) (*Link, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	waiter := &pendingConn{ch: make(chan connEvent, 1)}
 	h.connMu.Lock()
 	if h.waitConn != nil {
@@ -542,20 +555,30 @@ func (h *HCI) Connect(ctx context.Context, peer Addr, peerType uint8) (*Link, er
 
 	params := make([]byte, 25)
 	binary.LittleEndian.PutUint16(params[0:2], 0x0060) // scan interval 60ms
-	binary.LittleEndian.PutUint16(params[2:4], 0x0030) // scan window 30ms
+	binary.LittleEndian.PutUint16(params[2:4], window) // 0.625 ms units
 	params[4] = 0x00                                   // initiator filter policy: peer addr
 	params[5] = peerType
 	le := peer.LEBytes()
 	copy(params[6:12], le[:])
-	params[12] = AddrPublic                            // own addr type
-	binary.LittleEndian.PutUint16(params[13:15], 6)    // conn interval min 7.5ms (prevents 16ms ADPCM TX buffer overrun)
-	binary.LittleEndian.PutUint16(params[15:17], 12)   // conn interval max 15ms
-	binary.LittleEndian.PutUint16(params[17:19], 0)    // latency 0 (no slave sleep skipping)
-	binary.LittleEndian.PutUint16(params[19:21], 500)  // supervision timeout 5s
-	binary.LittleEndian.PutUint16(params[21:23], 0)    // min CE
-	binary.LittleEndian.PutUint16(params[23:25], 0)    // max CE
+	params[12] = AddrPublic                           // own addr type
+	binary.LittleEndian.PutUint16(params[13:15], 6)   // conn interval min 7.5ms (prevents 16ms ADPCM TX buffer overrun)
+	binary.LittleEndian.PutUint16(params[15:17], 12)  // conn interval max 15ms
+	binary.LittleEndian.PutUint16(params[17:19], 0)   // latency 0 (no slave sleep skipping)
+	binary.LittleEndian.PutUint16(params[19:21], 500) // supervision timeout 5s
+	binary.LittleEndian.PutUint16(params[21:23], 0)   // min CE
+	binary.LittleEndian.PutUint16(params[23:25], 0)   // max CE
 
+	// A suspend can race the command acknowledgement. In either case
+	// explicitly stop the controller before releasing the connection slot.
+	cancelAttempt := func() {
+		cancelCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		_, _ = h.sendCmd(cancelCtx, ocLECreateConnectionCancel, nil)
+	}
 	if _, err := h.sendCmd(ctx, ocLECreateConnection, params); err != nil {
+		if ctx.Err() != nil {
+			cancelAttempt()
+		}
 		return nil, err
 	}
 
@@ -572,9 +595,7 @@ func (h *HCI) Connect(ctx context.Context, peer Addr, peerType uint8) (*Link, er
 		}
 		return link, nil
 	case <-ctx.Done():
-		cancelCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		_, _ = h.sendCmd(cancelCtx, ocLECreateConnectionCancel, nil)
-		cancel()
+		cancelAttempt()
 		return nil, ctx.Err()
 	case <-h.closedCh:
 		return nil, errors.New("HCI closed")

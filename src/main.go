@@ -21,7 +21,7 @@ import (
 	"kremote/internal/update"
 )
 
-var Version = "v0.10.5"
+var Version = "v0.10.7"
 
 func main() {
 	guard := flag.Bool("lan-input-guard", false, "Manage a Kindle remote input listener on FD 3")

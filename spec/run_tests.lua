@@ -1024,6 +1024,29 @@ srv_cb("POST /koreader/voice/text HTTP/1.0\r\nContent-Length: " .. tostring(#pos
 check_eq(fake_input_val, "0x011B语音上屏", "SimpleTCPServer header-only callback reads POST body from client:receive(n)")
 table.remove(UIManager_obj._window_stack)
 
+-- Suspend stops input before sleep. Resume restores the listener first.
+do
+    local events = require("kremote_lib/event_server")
+    local signals = {}
+    local running = mock_backend.isDaemonRunningFast
+    mock_backend.setSuspended = function(_, sleep)
+        if not sleep then check(events.isRunning(), "restore receiver before reconnect") end
+        signals[#signals+1] = sleep and "sleep" or "wake"
+        return true
+    end
+    plugin:onSuspend()
+    check(not events.isRunning(), "stop receiver during suspend")
+    plugin:onResume()
+    check_eq(table.concat(signals, ","), "sleep,wake", "power notifications")
+    plugin:onSuspend()
+    mock_backend.isDaemonRunningFast = function() return false end
+    plugin:onResume()
+    check(not events.isRunning() and #signals == 3, "resume cannot restart a stopped service")
+    mock_backend.isDaemonRunningFast = running
+    mock_backend.setSuspended = nil
+    plugin:startEventServer()
+end
+
 -- Verify lifecycle: onCloseWidget does NOT stop daemon; onExit DOES stop daemon
 local stop_calls = 0
 mock_backend.stopDaemon = function() stop_calls = stop_calls + 1; return true, "stopped" end
@@ -2543,6 +2566,45 @@ UIManager_obj:show(zombie_mc)
 check_eq(#UIManager_obj._window_stack, 2, "zombie menu container on stack")
 ev_cb("GET /koreader/event/Back?key=back:click HTTP/1.0\r\nHost: 127.0.0.1\r\n", dummy_c)
 check_eq(#UIManager_obj._window_stack, 1, "Back force-closes even a zombie menu container so KOReader never freezes")
+do
+    local old_fm = package.loaded["apps/filemanager/filemanager"]
+    local calls = 0
+    local fm = { menu = { onShowMenu = function()
+        calls = calls + 1
+        active_menu_container = makeMockMenuContainer(false)
+        UIManager_obj:show(active_menu_container)
+    end } }
+    package.loaded["apps/filemanager/filemanager"] = { instance = fm }
+    local home = {name="homescreen", covers_fullscreen=true, onScreenOpenMenu=function()
+        if fm.menu.activation_menu ~= "swipe" then fm.menu:onShowMenu() end
+        return true
+    end}
+    UIManager_obj._window_stack = {{widget=fm},{widget=home}}
+    local function power()
+        ev_cb("GET /koreader/event/ShowMenu?key=power%3Aclick HTTP/1.0\r\n\r\n", dummy_c)
+    end
+    power()
+    check_eq(calls, 1, "power opens the SimpleUI home top menu")
+    power()
+    check_eq(#UIManager_obj._window_stack, 2, "second power closes only the menu")
+    check_eq(UIManager_obj:getNthTopWidget(1), home, "home stays visible")
+    local dialog = {modal=true}
+    UIManager_obj:show(dialog)
+    power()
+    check_eq(calls, 1, "no menu behind a dialog")
+    UIManager_obj:close(dialog)
+    fm.menu.activation_menu = "swipe"
+    local body = '{"spec":"Dispatcher:show_menu","key":"power:click"}'
+    ev_cb("POST /koreader/dispatcher HTTP/1.0\r\nContent-Length: " .. #body .. "\r\n\r\n" .. body, dummy_c)
+    check_eq(calls, 2, "native menu binding also works with swipe-only touch settings")
+    power()
+    executed_dispatcher = nil
+    ev_cb("GET /koreader/event/RequestSuspend?key=power%3Along HTTP/1.0\r\n\r\n", dummy_c)
+    check(executed_dispatcher and executed_dispatcher.suspend, "power long press keeps its binding")
+    check_eq(calls, 2, "long press does not open a menu")
+    package.loaded["apps/filemanager/filemanager"] = old_fm
+    UIManager_obj._window_stack = {{widget=walk_reader_ui}}
+end
 UIManager_obj.sendEvent = orig_sendEvent
 
 -- 7.5 v0.2.6 蓝牙电源随 KRemote 启停开关与后台异步断电验证
@@ -3520,12 +3582,17 @@ do
     UIManager_obj._window_stack={{widget=library},{widget=home}}
     local cells=UINav._collectTargets(home)
     check_eq(#cells,3,"shared stat hit tester yields three separate cards")
+    local logger = require("logger")
+    local previous_info, info_calls = logger.info, 0
+    logger.info = function() info_calls = info_calls + 1 end
     UINav.handleRemoteKey(home,"down","click")
     for i=2,3 do
         UINav.handleRemoteKey(home,"right","click")
         check_eq(UINav._getPointerState().target.widget,row[i],"Right advances one painted stat card")
     end
     UINav.handleRemoteKey(home,"ok","click")
+    logger.info = previous_info
+    check_eq(info_calls, 0, "ordinary home navigation does not write per-key info logs")
     check_eq(tap_x,1022,"OK sends a gesture inside the third unequal-width card")
     -- Add a bottom navbar after the tap, leaving Home with no previous pointer.
     home._ordered_touch_zones={}

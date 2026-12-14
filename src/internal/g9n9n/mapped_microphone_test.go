@@ -147,7 +147,10 @@ func TestCaptureForwardsBufferedHeadAndFinalTailOnce(t *testing.T) {
 		return &VoiceCapture{
 			Push:  func(p []int16) { received += len(p) },
 			Abort: func() { aborted++ },
-			Complete: func(_ []byte, d time.Duration, _ bool) {
+			Complete: func(wav []byte, d time.Duration, _ bool) {
+				if wav != nil {
+					t.Fatal("live mode built a WAV")
+				}
 				if d != 48*time.Millisecond || received != 768 {
 					t.Fatalf("audio %v: %d samples", d, received)
 				}
@@ -161,6 +164,9 @@ func TestCaptureForwardsBufferedHeadAndFinalTailOnce(t *testing.T) {
 		t.Fatal("too-short audio has left the device")
 	}
 	s.HandleAudio(make([]byte, 256))
+	if s.pcmBuf != nil {
+		t.Fatal("live stream retained its head")
+	}
 	if received == 0 {
 		t.Fatal("no live audio")
 	}
