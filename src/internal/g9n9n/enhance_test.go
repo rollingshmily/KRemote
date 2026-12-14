@@ -1,10 +1,7 @@
 package g9n9n
 
 import (
-	"encoding/binary"
 	"math"
-	"os"
-	"path/filepath"
 	"testing"
 )
 
@@ -184,42 +181,5 @@ func TestEnhanceJieliVoicePCMNotchesBLERFWhineAndLevelsTrailingClause(t *testing
 	diffDB := math.Abs(20 * math.Log10(openRMS/trailRMS))
 	if diffDB > 4.5 {
 		t.Fatalf("expected syllabic leveler to equalize opening and trailing clauses within 4.5 dB, got %.1f dB (%.1f vs %.1f)", diffDB, openRMS, trailRMS)
-	}
-}
-
-func TestReplayRealWAVDirectoryIfSet(t *testing.T) {
-	inDir := os.Getenv("KREMOTE_REPLAY_WAV_DIR")
-	outDir := os.Getenv("KREMOTE_REPLAY_OUT_DIR")
-	if inDir == "" || outDir == "" {
-		t.Skip("KREMOTE_REPLAY_WAV_DIR not set")
-	}
-	if err := os.MkdirAll(outDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	cases := []struct {
-		name         string
-		hasStopClick bool
-	}{
-		{"tap_raw.wav", true},
-		{"tap_v0513_ok.wav", true},
-		{"hold.wav", false},
-	}
-	for _, tc := range cases {
-		rawBytes, err := os.ReadFile(filepath.Join(inDir, tc.name))
-		if err != nil || len(rawBytes) <= 44 {
-			continue
-		}
-		sr := int(binary.LittleEndian.Uint32(rawBytes[24:28]))
-		payload := rawBytes[44:]
-		pcm := make([]int16, len(payload)/2)
-		for i := range pcm {
-			pcm[i] = int16(binary.LittleEndian.Uint16(payload[i*2 : i*2+2]))
-		}
-		enh, stats := EnhanceJieliVoicePCM(pcm, sr, tc.hasStopClick)
-		t.Logf("%s: in=%d out=%d clicks=%d floor=%.1f speech=%.1f gain=+%.1fdB",
-			tc.name, stats.InSamples, stats.OutSamples, stats.ClicksRemoved, stats.NoiseFloor, stats.SpeechRMS, stats.AppliedGainDB)
-		if err := os.WriteFile(filepath.Join(outDir, "go_"+tc.name), EncodeWAV(enh, sr), 0o644); err != nil {
-			t.Fatal(err)
-		}
 	}
 }

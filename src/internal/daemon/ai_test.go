@@ -205,3 +205,23 @@ func TestReadingChatFailsWithoutConfiguration(t *testing.T) {
 		}
 	}
 }
+
+func TestReadingAINeverBorrowsSpeechSettings(t *testing.T) {
+	cfg := DefaultConfig(t.TempDir())
+	cfg.ASR.APIKey = "speech-secret"
+	cfg.ASR.ProxyURL = "http://127.0.0.1:7890"
+	in := AIChatHTTPRequest{Messages: []llm.Message{{Role: "user", Content: "test"}}}
+	if _, err := prepareChat(in, cfg); err == nil || !strings.Contains(err.Error(), "API Key") {
+		t.Fatal("missing AI key must not fall back to ASR", err)
+	}
+	cfg.AI.APIKey = "reading-secret"
+	r, err := prepareChat(in, cfg)
+	if err != nil || r.APIKey != "reading-secret" || r.ProxyURL != "" || r.Endpoint != cfg.AI.Endpoint || r.Model != cfg.AI.Model {
+		t.Fatal("speech config contaminated reading AI")
+	}
+	cfg.AI.ProxyURL = "http://127.0.0.1:9898"
+	r, err = prepareChat(in, cfg)
+	if err != nil || r.ProxyURL != cfg.AI.ProxyURL {
+		t.Fatal("independent AI proxy ignored")
+	}
+}

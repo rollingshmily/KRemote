@@ -1,6 +1,6 @@
 -- KRemote 独立内置语音 AI 多轮对话与阅读 AI 工具箱（完全自包含，不依赖任何第三方 AI 插件）
 -- 特性：
---   1. 自带多预设与多自定义渠道 (Profiles) 管理，默认可零配置直接复用硅基流动 ASR 密钥对话；
+--   1. 自带多预设与多自定义渠道 (Profiles) 管理，独立管理 AI 密钥与代理；
 --   2. HTTPS / SSE 请求通过 Go 独立进程或已运行的遥控服务执行，KOReader 单线程 UI 零阻塞；
 --   3. 自动携带当前书籍名、作者、阅读进度、本页正文或遥控光标选中的原文与想法作为上下文；
 --   4. 内置「总结本页」「防剧透前情提要」「书籍透视 X-Ray」「全书划线想法复盘」「选段信达雅翻译」；
@@ -114,21 +114,19 @@ end
 M.AI_PRESETS = {
     {
         key = "siliconflow",
-        label = "硅基流动 · 免费 Qwen2.5-7B（共用语音密钥）",
+        label = "硅基流动 · 免费 Qwen2.5-7B",
         short = "硅基流动",
         handler = "openai",
         endpoint = "https://api.siliconflow.cn/v1/chat/completions",
         model = "Qwen/Qwen2.5-7B-Instruct",
-        reuse_asr_key = true,
     },
     {
         key = "siliconflow_dsv3",
-        label = "硅基流动 · DeepSeek-V3（共用语音密钥）",
+        label = "硅基流动 · DeepSeek-V3",
         short = "硅基流动",
         handler = "openai",
         endpoint = "https://api.siliconflow.cn/v1/chat/completions",
         model = "deepseek-ai/DeepSeek-V3",
-        reuse_asr_key = true,
     },
     {
         key = "deepseek",
@@ -181,7 +179,6 @@ end
 function M.resolveActiveProvider(cfg)
     cfg = cfg or (backend_ref and backend_ref:getConfig()) or {}
     local ai_cfg = type(cfg.ai) == "table" and cfg.ai or {}
-    local asr_cfg = type(cfg.asr) == "table" and cfg.asr or {}
 
     local ep = trim(ai_cfg.endpoint or "")
     if ep == "" then
@@ -195,21 +192,10 @@ function M.resolveActiveProvider(cfg)
     if handler == "" then handler = "openai" end
 
     local key = trim(ai_cfg.api_key or "")
-    local reusing_asr = false
-    if key == "" and ep:lower():find("siliconflow", 1, true) and trim(asr_cfg.api_key or "") ~= "" then
-        key = trim(asr_cfg.api_key)
-        reusing_asr = true
-    end
-
     local proxy = trim(ai_cfg.proxy_url or "")
-    if proxy == "" then
-        proxy = trim(asr_cfg.proxy_url or "")
-    end
-
     local short = presetShortLabel(trim(ai_cfg.preset or ""), ep)
     return {
         source_label = short,
-        reusing_asr_key = reusing_asr,
         handler = handler,
         endpoint = ep,
         api_key = key,

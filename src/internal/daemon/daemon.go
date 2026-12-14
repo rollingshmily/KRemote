@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"maps"
 	"net"
 	"net/http"
 	"os"
@@ -279,7 +280,7 @@ type Daemon struct {
 
 func NewDaemon(version, configPath string, cfg Config) *Daemon {
 	if version == "" {
-		version = "v0.8.1"
+		version = "v0.10.5"
 	}
 	cfg = cfg.WithDefaults(filepath.Dir(configPath))
 	logPath, mirrorPath := resolveLogPaths(cfg.DataDir)
@@ -507,6 +508,7 @@ func (d *Daemon) GetConfig() Config {
 	cp := d.cfg
 	cp.Devices = make([]PairedDevice, len(d.cfg.Devices))
 	copy(cp.Devices, d.cfg.Devices)
+	cp.ASR.Profiles = maps.Clone(d.cfg.ASR.Profiles)
 	cp.KeyMap = make(map[string]string, len(d.cfg.KeyMap))
 	for k, v := range d.cfg.KeyMap {
 		cp.KeyMap[k] = v
@@ -1288,26 +1290,20 @@ func (d *Daemon) setupLinkSession(ctx context.Context, link *ble.Link, smp *ble.
 		atvvSess.OnVoiceError = func(reason string) {
 			d.setVoiceState("error", reason)
 		}
-		var rawMu sync.Mutex
-		var lastRawWAV []byte
-		atvvSess.OnVoiceRawSample = func(rawWAV []byte, _ bool) {
-			rawMu.Lock()
-			lastRawWAV = rawWAV
-			rawMu.Unlock()
-		}
-		atvvSess.OnVoiceResult = func(wav []byte, dur time.Duration, handsFree bool) {
-			rawMu.Lock()
-			rawCopy := lastRawWAV
-			lastRawWAV = nil
-			rawMu.Unlock()
-			go func() {
-				if atvvSess.Jieli011B {
-					if err := saveVoiceTestSamplePair(cfg.DataDir, handsFree, rawCopy, wav); err != nil {
-						d.logger.Logf("[ATVV] diagnostic WAV: %v", err)
-					}
-				}
-				d.processVoiceWAV(wav, dur, atvvSess.Jieli011B && handsFree)
-			}()
+		atvvSess.BeginCapture = func(rate int) *g9n9n.VoiceCapture {
+			// Pin the destination for this recording, even if the user switches services.
+			speech := d.GetConfig().ASR
+			capture := &g9n9n.VoiceCapture{}
+			var stream *asr.Stream
+			if speech.Live() {
+				stream = d.ASRClient.Start(speech, rate)
+				capture.Push = stream.Push
+				capture.Abort = stream.Abort
+			}
+			capture.Complete = func(wav []byte, dur time.Duration, handsFree bool) {
+				go d.processVoiceWAV(wav, dur, atvvSess.Jieli011B && handsFree, speech, stream)
+			}
+			return capture
 		}
 	}
 
@@ -1555,35 +1551,41 @@ func (d *Daemon) warmupASR() {
 	d.ASRClient.Warmup(ctx, cfg.ASR)
 }
 
-func (d *Daemon) processVoiceWAV(wav []byte, dur time.Duration, jieliHandsFree bool) {
+func (d *Daemon) processVoiceWAV(wav []byte, dur time.Duration, jieliHandsFree bool, speech asr.Config, stream *asr.Stream) {
 	d.setVoiceState("recognizing", "正在识别语音...")
-	if jieliHandsFree {
+	if jieliHandsFree && stream == nil {
 		// Allow 0x011B's in-flight BLE notifications (40–150 ms after MIC_CLOSE) to drain
 		// so Kindle's shared 2.4 GHz MTK radio can transmit the WAV upload without contention.
 		time.Sleep(120 * time.Millisecond)
 	}
-	cfg := d.GetConfig()
+
 	start := time.Now()
 	// Hands-free dictation is interactive. Honor its configured deadline even
 	// when a long clip would otherwise extend the upload window.
-	budget := time.Duration(cfg.ASR.TimeoutS) * time.Second
+	budget := time.Duration(speech.TimeoutS) * time.Second
 	if budget <= 0 {
 		budget = 20 * time.Second
 	}
-	if !jieliHandsFree {
+	if !jieliHandsFree && stream == nil {
 		adaptive := 2 * (15*time.Second + time.Duration(len(wav)/6000)*time.Second)
 		budget = min(150*time.Second, max(budget+2*time.Second, adaptive))
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), budget)
 	defer cancel()
-	d.logger.Logf("[ASR] Uploading %dKB WAV (audio=%v, jieli_hands_free=%t, budget=%v)", len(wav)/1024, dur.Round(10*time.Millisecond), jieliHandsFree, budget)
-	text, err := d.ASRClient.Transcribe(ctx, cfg.ASR, wav)
+	d.logger.Logf("[ASR] %s %dKB WAV (audio=%v, jieli_hands_free=%t, budget=%v)", speech.Preset, len(wav)/1024, dur.Round(10*time.Millisecond), jieliHandsFree, budget)
+	var text string
+	var err error
+	if stream != nil {
+		text, err = stream.Finish(ctx)
+	} else {
+		text, err = d.ASRClient.Transcribe(ctx, speech, wav)
+	}
 	elapsed := time.Since(start).Milliseconds()
 	if err != nil {
 		d.setLastError(err.Error())
 		d.logger.Logf("[ASR] Error (%dms): %v", elapsed, err)
 		if jieliHandsFree && errors.Is(err, context.DeadlineExceeded) {
-			d.setVoiceState("error", fmt.Sprintf("已录音 %.1f 秒，识别请求在 %d 秒内未完成", dur.Seconds(), cfg.ASR.TimeoutS))
+			d.setVoiceState("error", fmt.Sprintf("已录音 %.1f 秒，识别请求在 %d 秒内未完成", dur.Seconds(), speech.TimeoutS))
 		} else {
 			d.setVoiceState("error", "识别失败: "+err.Error())
 		}
@@ -1602,7 +1604,7 @@ func (d *Daemon) processVoiceWAV(wav []byte, dur time.Duration, jieliHandsFree b
 	d.lastError = ""
 	d.stateMu.Unlock()
 
-	d.logger.Logf("[ASR] %dms -> %q (audio=%v)", elapsed, text, dur)
+	d.logger.Logf("[ASR] completed in %dms (audio=%v)", elapsed, dur)
 	koCtx, koCancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer koCancel()
 	if err := d.koClient().SendVoiceText(koCtx, text, dur.Milliseconds(), elapsed); err != nil {
@@ -1648,6 +1650,9 @@ func (d *Daemon) TestASR(ctx context.Context) (string, int64, error) {
 	start := time.Now()
 	text, err := d.ASRClient.Transcribe(ctx, cfg.ASR, wav)
 	elapsed := time.Since(start).Milliseconds()
+	if err != nil && (strings.HasPrefix(cfg.ASR.Preset, "qwen") || cfg.ASR.Preset == "paraformer" || cfg.ASR.Preset == "xfyun") {
+		d.logger.Logf("[ASR] %s test failed (%dms): %v", cfg.ASR.Preset, elapsed, err)
+	}
 	return text, elapsed, err
 }
 

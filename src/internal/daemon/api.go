@@ -6,8 +6,6 @@ import (
 	"fmt"
 	"net/http"
 	"time"
-
-	"kremote/internal/g9n9n"
 )
 
 func (d *Daemon) buildHTTPHandler() http.Handler {
@@ -23,8 +21,6 @@ func (d *Daemon) buildHTTPHandler() http.Handler {
 	mux.HandleFunc("/logs", d.handleLogs)
 	mux.HandleFunc("/test/asr", d.handleTestASR)
 	mux.HandleFunc("/test/ai", d.handleTestAI)
-	mux.HandleFunc("/simulate/key", d.handleSimulateKey)
-	mux.HandleFunc("/simulate/voice", d.handleSimulateVoice)
 	mux.HandleFunc("/ai/chat", d.handleAIChat)
 	mux.HandleFunc("/ai/cancel", d.handleAICancel)
 	mux.HandleFunc("/ai/status", d.handleAIStatus)
@@ -308,66 +304,4 @@ func (d *Daemon) handleTestASR(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "text": text, "elapsed_ms": elapsedMS})
-}
-
-func (d *Daemon) handleSimulateKey(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
-		return
-	}
-	var req struct {
-		Button  string `json:"button"`
-		Gesture string `json:"gesture"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Button == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "button is required"})
-		return
-	}
-	g := g9n9n.Gesture(req.Gesture)
-	if g == "" {
-		g = g9n9n.GestureClick
-	}
-	// Dispatch asynchronously on koQueue so KOReader's single-threaded Lua caller never deadlocks waiting on 8766!
-	if isAsyncReq(r) {
-		d.enqueueKO(func() {
-			_ = d.TriggerMappedAction(g9n9n.Button(req.Button), g)
-		})
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "async": true})
-		return
-	}
-	if err := d.TriggerMappedAction(g9n9n.Button(req.Button), g); err != nil {
-		writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
-}
-
-func (d *Daemon) handleSimulateVoice(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
-		return
-	}
-	var req struct {
-		Text string `json:"text"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Text == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "text is required"})
-		return
-	}
-	if isAsyncReq(r) {
-		d.enqueueKO(func() {
-			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-			defer cancel()
-			_ = d.koClient().SendVoiceText(ctx, req.Text, 1200, 0)
-		})
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "async": true})
-		return
-	}
-	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
-	defer cancel()
-	if err := d.koClient().SendVoiceText(ctx, req.Text, 1200, 0); err != nil {
-		writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }

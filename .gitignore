@@ -9,6 +9,8 @@ pairing_keys.json
 gatt_cache.json
 github.token
 *.wav
+*.aiff
+*.aif
 *.pcm
 *.adpcm
 .env
@@ -18,3 +20,4 @@ github.token
 docs/*交接*.md
 *.zip.sha256
 __pycache__/
+/output/playwright/

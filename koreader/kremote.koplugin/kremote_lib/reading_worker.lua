@@ -11,7 +11,7 @@ ffi.cdef[[int dup2(int, int);]]
 local Worker = {}
 Worker.__index = Worker
 
-function Worker.start(command, data, id, decode)
+function Worker.start(command, data, id, decode, timeout)
     -- Flush before fork so popen cannot replay buffered UI logs into the JSON pipe.
     io.stdout:flush()
     local pid, fd = util.runInSubProcess(function(_, out)
@@ -27,7 +27,7 @@ function Worker.start(command, data, id, decode)
     if not pid then return nil, "无法启动阅读 AI，请重试" end
     return setmetatable({
         pid = pid, fd = fd, id = id, decode = decode, tail = "",
-        buffer = ffi.new("char[8192]"), deadline = os.time() + 135,
+        buffer = ffi.new("char[8192]"), deadline = os.time() + (timeout or 135),
     }, Worker)
 end
 
@@ -47,6 +47,7 @@ end
 function Worker:poll()
     local function failed(message)
         self:close()
+        if self.id == "lan-input" then message = "远程输入已停止，请检查插件版本和 Wi-Fi 后重试" end
         return { request_id = self.id, state = "error", error = message }
     end
     if os.time() > self.deadline then return failed("等待回答超时，请检查网络后重试") end

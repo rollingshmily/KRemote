@@ -361,6 +361,9 @@ package.preload["ui/widget/textviewer"] = function()
         end,
     }
 end
+package.preload["ui/widget/inputtext"] = function()
+    return {onSwipeTextBox=function() return "original swipe" end}
+end
 package.preload["ui/widget/inputdialog"] = function()
     return BaseWidget:extend{
         init = function(self)
@@ -561,6 +564,21 @@ mock_screen_w, mock_screen_h, mock_scale = 1264, 1680, 2.0
 local panel = plugin:openPanel()
 panel:paintTo(mock_bb, 0, 0)
 do
+    local cell=collectTapCells(panel).pref_lan_input
+    check(cell~=nil, "device tab has remote input settings")
+    cell:onTapKRemoteCell()
+    local settings=UIManager_obj:getNthTopWidget(1)
+    check(settings.title=="远程输入","remote input settings")
+    for i,key in ipairs({"lan_input_pin","lan_input_confirm"}) do
+        check(plugin:getPref(key)==false and not settings.options[i].active,"direct input by default")
+        settings:activateOption(i)
+        check(plugin:getPref(key) and settings.options[i].active and not settings.options[3-i].active, "independent preference switch")
+        settings:activateOption(i)
+        check(not plugin:getPref(key) and not settings.options[i].active,"switch off")
+    end
+    settings:onDismissChoice()
+end
+do
     local saved
     local form_panel = setmetatable({
         saveConfigField = function(_, mutate)
@@ -595,6 +613,198 @@ local cells = collectTapCells(panel)
 cells["tab:voice"]:onTapKRemoteCell()
 check_eq(panel.active_tab, "voice", "switch to voice tab")
 do
+    local speech = require("kremote_lib/asr_profiles")
+    local cfg = mock_backend:getConfig()
+    cfg.ai = { api_key="reading-secret", proxy_url="reading-proxy" }
+    check_eq(speech.find(nil).key,"siliconflow","service order does not change default")
+    for _, pre in ipairs(speech.presets) do
+        speech.select(cfg, pre.key)
+        if pre.key ~= "siliconflow" then
+            check_eq(cfg.asr.api_key, "", "new service starts without a key")
+            check_eq(cfg.asr.proxy_url, "", "new service starts without a proxy")
+        end
+        cfg.asr.api_key = "private-" .. pre.key
+        cfg.asr.proxy_url = "proxy-" .. pre.key
+    end
+    for _, pre in ipairs(speech.presets) do
+        speech.select(cfg, pre.key)
+        check_eq(cfg.asr.api_key, "private-" .. pre.key, "speech key restored")
+        check_eq(cfg.asr.proxy_url, "proxy-" .. pre.key, "speech proxy restored")
+        check(cfg.asr.profiles[pre.key] == nil, "active key not duplicated")
+        for _,saved in pairs(cfg.asr.profiles) do check(not saved.profiles, "no recursive profiles") end
+        check(cfg.ai.api_key=="reading-secret" and cfg.ai.proxy_url=="reading-proxy", "AI untouched by service switch")
+    end
+    local ali = {asr={preset="siliconflow", profiles={paraformer={preset="paraformer",api_key="speech"},
+        qwen={preset="qwen",api_key=""}}}}
+    speech.select(ali,"qwen")
+    check(ali.asr.preset=="paraformer" and ali.asr.api_key=="speech","recover existing Bailian account")
+    speech.setBailianModel(ali.asr,"qwen")
+    check(ali.asr.endpoint:match("^https:") and ali.asr.model=="qwen-audio-3.1-asr-flash" and ali.asr.api_key=="speech","Bailian file model")
+    speech.setBailianModel(ali.asr,"qwen_live")
+    speech.select(ali,"doubao")
+    speech.select(ali,"qwen")
+    check(ali.asr.preset=="qwen_live" and ali.asr.endpoint:match("/inference$") and ali.asr.model=="qwen-audio-3.1-asr-flash-streaming" and ali.asr.api_key=="speech","restore selected Bailian live model")
+    ali.asr.endpoint="wss://private.example/realtime"
+    speech.setBailianModel(ali.asr,"paraformer")
+    check_eq(ali.asr.api_key,"","never forward third-party credentials")
+    local previousAli = {asr={preset="qwen_live",model="qwen3-asr-flash-realtime",api_key="active",
+        endpoint="wss://dashscope.aliyuncs.com/api-ws/v1/realtime"}}
+    speech.migrate(previousAli)
+    check(previousAli.asr.model=="qwen-audio-3.1-asr-flash-streaming" and previousAli.asr.endpoint==speech.find("qwen_live").endpoint
+        and previousAli.asr.api_key=="active", "upgrade live model when daemon is offline")
+    local savedAli = {asr={preset="xfyun",profiles={qwen={preset="qwen",model="qwen3-asr-flash",api_key="saved",
+        endpoint="https://ws-demo.cn-beijing.maas.aliyuncs.com/compatible-mode/v1/chat/completions"}}}}
+    speech.select(savedAli,"qwen")
+    check_eq(savedAli.asr.endpoint,"https://ws-demo.cn-beijing.maas.aliyuncs.com/api/v1/services/aigc/multimodal-generation/generation","file upgrade keeps workspace")
+    speech.setBailianModel(savedAli.asr,"qwen_live")
+    check(savedAli.asr.endpoint=="wss://ws-demo.cn-beijing.maas.aliyuncs.com/api-ws/v1/inference" and savedAli.asr.api_key=="saved","keep same workspace for streaming")
+    for _, id in ipairs({"qwen3", "qwen3_live"}) do
+        speech.setBailianModel(savedAli.asr,id)
+        speech.migrate(savedAli)
+        speech.select(savedAli,"doubao")
+        speech.migrate(savedAli)
+        speech.select(savedAli,"qwen")
+        local route = speech.find(id)
+        check(savedAli.asr.preset==id and savedAli.asr.model==route.model and savedAli.asr.api_key=="saved"
+            and savedAli.asr.endpoint==route.endpoint:gsub("dashscope%.aliyuncs%.com","ws-demo.cn-beijing.maas.aliyuncs.com"),
+            "explicit Qwen 3 selection survives migration and switching services")
+    end
+    local oldAli = {asr={preset="qwen_live",api_key="active",profiles={
+        paraformer={preset="paraformer",api_key="other"},qwen={preset="qwen",api_key="older"}}}}
+    speech.migrate(oldAli)
+    check(oldAli.asr.api_key=="active" and oldAli.asr.profiles.qwen_legacy.api_key=="older","preserve separate old accounts")
+    oldAli.asr.api_key = ""
+    speech.select(oldAli,"xfyun")
+    speech.select(oldAli,"qwen")
+    check(oldAli.asr.preset=="qwen_live" and oldAli.asr.api_key=="","cleared Bailian key stays cleared")
+    local legacy = { asr={ preset="tencent", api_key="key", secret_id="id",
+        profiles={ tencent_flash={preset="tencent_flash", secret_id="id", api_key="key", app_id="42"} }} }
+    speech.migrate(legacy)
+    check_eq(legacy.asr.app_id,"42","AppID from matching credentials")
+    legacy.asr.app_id, legacy.asr.secret_id = "", "other"
+    speech.migrate(legacy)
+    check_eq(legacy.asr.app_id,"","do not combine two Tencent accounts")
+    local saved = {asr={preset="siliconflow", profiles={tencent_flash={preset="tencent_flash", api_key="secret",app_id="8"}}}}
+    speech.select(saved,"tencent")
+    check(saved.asr.preset=="tencent" and saved.asr.api_key=="secret" and saved.asr.app_id=="8"
+        and saved.asr.endpoint==speech.find("tencent").endpoint,"Flash upgrade restores credentials but uses automatic routing")
+    speech.setTencentLive(saved.asr,true)
+    speech.select(saved,"custom")
+    speech.select(saved,"tencent")
+    check(saved.asr.preset=="tencent_live" and saved.asr.api_key=="secret" and saved.asr.endpoint:match("^wss:"),"live opt-in survives switching profiles")
+    speech.setTencentLive(saved.asr,false)
+    check(saved.asr.preset=="tencent" and saved.asr.endpoint==speech.find("tencent").endpoint and saved.asr.api_key=="secret","return to automatic without re-entering keys")
+    local custom = { endpoint="https://old.example/v1", api_key="private" }
+    speech.setEndpoint(custom, "https://old.example/whisper")
+    check_eq(custom.api_key, "private", "same host retains custom key")
+    speech.setEndpoint(custom, "https://new.example/v1")
+    check_eq(custom.api_key, "", "new host never receives the previous custom key")
+    local customFields = speech.parameters("custom")
+    check(customFields[1][1]=="model" and customFields[2][1]=="endpoint" and customFields[3][1]=="api_key"
+        and customFields[3][4] and customFields[5][1]=="prompt", "custom exposes model URL secret language and prompt")
+    do
+        local urls = {
+            doubao="https://console.volcengine.com/speech/app",
+            tencent="https://console.cloud.tencent.com/asr",
+            xfyun="https://console.xfyun.cn/",
+            qwen="https://bailian.console.aliyun.com/cn-beijing/costing-balance/free-quota",
+            siliconflow="https://cloud.siliconflow.cn/",
+        }
+        for _, service in ipairs(speech.presets) do
+            local q=speech.quota{preset=service.key, api_key="private",endpoint=service.endpoint}
+            check(q.url==urls[service.key] and q.text and not q.text:find("private"),"quota uses public URLs only")
+        end
+        for _, id in ipairs({"qwen","qwen_live","qwen3","qwen3_live","paraformer","siliconflow","custom"}) do
+            local q=speech.quota{preset=id,endpoint="https://gateway.invalid/?token=private"}
+            check(not q.url and not q.text:find("private"),"no QR or URL disclosure on custom gateway")
+        end
+        local q=speech.quota{preset="qwen3_live",endpoint="wss://ws-private.cn-beijing.maas.aliyuncs.com/api-ws/v1/realtime"}
+        check(q.url==urls.qwen and q.detail=="qwen3-asr-flash-realtime","workspace only gets public QR")
+        check(not speech.quota{preset="siliconflow",model="paid"}.text:find("SenseVoiceSmall"),"no free claim for a different model")
+        check(speech.quota{preset="tencent"}.text:find("5,000") and not speech.quota{preset="tencent_live"}.text:find("5,000"),"separate Tencent allowances")
+        collectTapCells(panel).asr_quota:onTapKRemoteCell()
+        local notice=UIManager_obj:getNthTopWidget(1)
+        check(notice.text:find("SenseVoiceSmall") and notice.ok_text=="控制台二维码","current quota in settings")
+        local prev=package.loaded["ui/widget/qrmessage"]
+        package.loaded["ui/widget/qrmessage"]=BaseWidget:extend{modal=true}
+        notice:accept()
+        local qr=UIManager_obj:getNthTopWidget(1)
+        check(qr.text==urls.siliconflow and qr.width==qr.height and qr.width>0,"QR contains only public console address")
+        UIManager_obj:close(qr)
+        package.loaded["ui/widget/qrmessage"]={new=function() error("unavailable") end}
+        collectTapCells(panel).asr_quota:onTapKRemoteCell()
+        UIManager_obj:getNthTopWidget(1):accept()
+        local fallback=UIManager_obj:getNthTopWidget(1)
+        check_eq(fallback.text,urls.siliconflow,"plain address if QR support is missing")
+        fallback:accept()
+        package.loaded["ui/widget/qrmessage"]=prev
+    end
+    collectTapCells(panel).choose_asr_service:onTapKRemoteCell()
+    local picker = UIManager_obj:getNthTopWidget(1)
+    local names = {"豆包","阿里云百炼","腾讯云","科大讯飞","硅基流动","自定义"}
+    check(#picker.options == #names and picker.options[5].active, "six speech services keep selected profile")
+    for i, name in ipairs(names) do check_eq(picker.options[i].text, name, "service order") end
+    picker:activateOption(3)
+    check(panel.cfg.asr.preset=="tencent" and panel.cfg.asr.api_key=="", "switch to Tencent without copying old secret")
+    collectTapCells(panel).edit_api_key:onTapKRemoteCell()
+    local creds = UIManager_obj:getNthTopWidget(1)
+    check(#creds.options==3 and creds.options[3].text:find("SecretKey"), "Tencent has one set of credentials")
+    creds:activateOption(3)
+    local secure = UIManager_obj:getNthTopWidget(1)
+    check(secure.text_type=="password", "Tencent secret is private")
+    secure.buttons[1][1].callback()
+    collectTapCells(panel).edit_asr_params:onTapKRemoteCell()
+    local tencent_form = UIManager_obj:getNthTopWidget(1)
+    check(#tencent_form.options == 3 and tencent_form.options[3].text:find("边录边传",1,true), "live opt-in is in Tencent parameters")
+    local old_get = mock_backend.getConfig
+    mock_backend.getConfig = function() return panel.cfg end
+    tencent_form:activateOption(3)
+    check_eq(panel.cfg.asr.preset,"tencent_live","manual Tencent live opt-in")
+    collectTapCells(panel).edit_asr_params:onTapKRemoteCell()
+    UIManager_obj:getNthTopWidget(1):activateOption(3)
+    check_eq(panel.cfg.asr.preset,"tencent","switch back to automatic")
+    collectTapCells(panel).choose_asr_service:onTapKRemoteCell()
+    UIManager_obj:getNthTopWidget(1):activateOption(2)
+    check_eq(panel.cfg.asr.preset,"qwen","default Bailian file model")
+    panel.cfg.asr.api_key = "speech"
+    for i, model in ipairs(speech.bailianModels) do
+        collectTapCells(panel).edit_asr_params:onTapKRemoteCell()
+        local fields = UIManager_obj:getNthTopWidget(1)
+        check(fields.options[1].text:find("识别模型") and fields.options[2].text:find("接口 URL"),"model picker before endpoint")
+        fields:activateOption(1)
+        local models = UIManager_obj:getNthTopWidget(1)
+        check(#models.options == 5 and models.options[math.max(1,i-1)].active, "five models under one service")
+        models:activateOption(i)
+        collectTapCells(panel).asr_quota:onTapKRemoteCell()
+        local quota=UIManager_obj:getNthTopWidget(1)
+        local rule = i<=2 and "100 万 Token" or (i<=4 and "10 小时，90 天" or "每月 10 小时")
+        check(quota.detail==speech.find(model.key).model and quota.text:find(rule,1,true),"quota matches selected model")
+        quota:onDismissChoice()
+        check(panel.cfg.asr.preset==model.key and panel.cfg.asr.api_key=="speech"
+            and panel.cfg.asr.endpoint==speech.find(model.key).endpoint,"Bailian picker changes route with one key")
+    end
+    collectTapCells(panel).choose_asr_service:onTapKRemoteCell()
+    check(UIManager_obj:getNthTopWidget(1).options[2].active,"Bailian highlighted for Paraformer")
+    UIManager_obj:getNthTopWidget(1):activateOption(2)
+    check_eq(panel.cfg.asr.preset,"paraformer","reselecting Bailian keeps live model")
+    collectTapCells(panel).choose_asr_service:onTapKRemoteCell()
+    UIManager_obj:getNthTopWidget(1):activateOption(4)
+    collectTapCells(panel).edit_api_key:onTapKRemoteCell()
+    for i, label in ipairs({"APPID","APISecret","APIKey"}) do
+        local form = UIManager_obj:getNthTopWidget(1)
+        check(form.options[i].text:find(label,1,true)==1, "XFYun fields follow the WebSocket console")
+        form:activateOption(i)
+        local editor = UIManager_obj:getNthTopWidget(1)
+        if i > 1 then check_eq(editor.text_type,"password","XFYun credentials masked") end
+        editor.input = "test-" .. label
+        editor.buttons[1][2].callback()
+    end
+    UIManager_obj:close(UIManager_obj:getNthTopWidget(1))
+    check(panel.cfg.asr.app_id=="test-APPID" and panel.cfg.asr.api_key=="test-APISecret"
+        and panel.cfg.asr.secret_id=="test-APIKey","XFYun form preserves signing field mapping")
+    mock_backend.getConfig = old_get
+    panel.cfg = mock_backend:getConfig()
+    panel:rebuildLayout()
     local function editASR()
         for page=1,panel._voice_total_pages do
             panel.voice_page = page
@@ -1000,13 +1210,13 @@ package.loaded["socket.http"].request = function(req)
     return nil, "mock"
 end
 local be = Backend:new()
-be:scan(5000); be:pair("AA", 0, "x"); be:connect("AA", 0); be:testASR(); be:simulateKey("down"); be:getStatus()
+be:scan(5000); be:pair("AA", 0, "x"); be:connect("AA", 0); be:testASR(); be:getStatus()
 for _, r in ipairs(seen) do
     check(r.timeout <= 0.6, "UI-thread HTTP timeout clamped: " .. r.url)
 end
 check(seen[1].url:find("/scan?async=1", 1, true) ~= nil, "scan uses ?async=1")
 check(seen[3].url:find("/connect?async=1", 1, true) ~= nil, "connect uses ?async=1")
-check(seen[5].url:find("/simulate/key?async=1", 1, true) ~= nil, "simulateKey uses ?async=1 (no 8765<->8766 deadlock)")
+check(seen[4].url:find("/test/asr?async=1", 1, true) ~= nil, "ASR connectivity check is nonblocking")
 
 -- Rapid page turns within one tick coalesce into a single GotoViewRel render
 local EventServer = require("kremote_lib/event_server")
@@ -1111,6 +1321,83 @@ run_scheduled()
 check_eq(dummy_buf, "", "detached FormDialog dummy _input_widget untouched")
 check_eq(field1_buf, "", "unfocused field 1 untouched")
 check_eq(field2_buf, "第二栏内容", "focused field 2 received voice text")
+do
+    local lan = require("kremote_lib/lan_input")
+    local d = require("device")
+    local oldKindle = d.isKindle
+    d.isKindle = function() return true end
+    local nextEvent,closed,options
+    local function top() return UIManager_obj:getNthTopWidget(1) end
+    local instance={ensureWifiReady=function(_,cb)cb()end,backend={
+        startRemoteInput=function(_,opts)
+            options=opts
+            closed=false
+            return { close=function()closed=true end, poll=function()return nextEvent end }
+        end,
+    }}
+    lan.setup(instance)
+    local native=require("ui/widget/inputdialog")
+    local first=native:new{title_bar_left_icon="other"}
+    check_eq(first.title_bar_left_icon,"other","native title action preserved")
+    check(not native:new{readonly=true}._kremote_lan_button,"read-only title untouched")
+    local editor=native:new{input="old"}
+    UIManager_obj:show(editor)
+    local box=editor._input_widget
+    box.text,box.is_password_type="old",true
+    box.setText=function(self,text)self.text=text end
+    nextEvent={state="streaming",url="http://127.0.0.1:8089/",qr="test"}
+    editor.title_bar_left_icon_tap_callback()
+    check(options.require_pin==false and top().detail==nextEvent.url and not top().text:find("配对码"), "direct QR and URL without a PIN")
+    nextEvent={state="received",text="auto",mode="replace"}
+    run_scheduled()
+    check(not options.confirm and box.text=="auto" and top()==editor and closed,"direct fill without confirmation or submission")
+    box.text="old"
+    instance.getPref=function(_,key) return key=="lan_input_pin" or key=="lan_input_confirm" end
+    nextEvent={state="streaming",url="http://127.0.0.1:8089/",pin="123456",qr="test"}
+    check_eq(editor.title_bar_left_icon,"wifi","remote entry on ordinary KOReader dialog")
+    editor.title_bar_left_icon_tap_callback()
+    check(options.confirm and options.require_pin, "confirmation and PIN enabled on next connection")
+    check(options.kindle, "Kindle requests scoped LAN access")
+    d.isKindle = function() return false end
+    check(options.secret and not options.text and not options.pin and not closed,"passes only type to receiver")
+    check(top().detail:find("123 456") and top().detail:find("8089"),"manual pairing on devices without QR")
+    nextEvent={state="streaming",paired=true}
+    run_scheduled()
+    check(top().title=="设备已连接" and not top().detail,"hide PIN once paired")
+    nextEvent={state="received",text="key-new",mode="replace"}
+    run_scheduled()
+    check(closed and box.text=="old" and not top().text:find("key-new"),"secret is hidden and pending approval")
+    top():accept()
+    check(box.text=="key-new" and box.is_text_edited,"only confirmation replaces field")
+    nextEvent=nil
+    editor.title_bar_left_icon_tap_callback()
+    top():onDismissChoice()
+    check(not options.kindle, "other devices skip Kindle network rules")
+    d.isKindle = oldKindle
+    check(closed and top()==editor,"cancel stops network worker")
+    editor.title_bar_left_icon_tap_callback()
+    lan.cancel()
+    check(closed and top()==editor,"suspend tears down receiver")
+    UIManager_obj:close(editor)
+    UIManager_obj._window_stack={{widget=multi_dlg}}
+    local input=require("ui/widget/inputtext")
+    check_eq(input.onSwipeTextBox(field2,nil,{direction="west"}),"original swipe","other gestures preserved")
+    nextEvent={state="received",text="！",mode="insert"}
+    instance.getPref=function() return false end
+    input.onSwipeTextBox(field2,nil,{direction="east"})
+    check(top()==multi_dlg,"automatic insert returns to original form")
+    instance.getPref=function(_,key) return key=="lan_input_confirm" end
+    check(field2_buf=="第二栏内容！" and field1_buf=="","insert in focused form field through IME")
+    lan.open(field2)
+    top():onDismissChoice()
+    check_eq(field2_buf,"第二栏内容！","discard edit")
+    lan.open(field2)
+    multi_dlg.focused_field_idx=1
+    top():accept()
+    check(field1_buf=="" and field2_buf=="第二栏内容！","stale submission never reaches another field")
+    top():accept()
+    lan.setup(plugin)
+end
 UIManager_obj._window_stack = {}
 
 -- ---------------------------------------------------------------------------
@@ -1120,7 +1407,7 @@ local AIChat = require("kremote_lib/ai_chat")
 local CursorNav = require("kremote_lib/cursor_nav")
 local DispatcherBridge = require("kremote_lib/dispatcher_bridge")
 
--- 6.1 独立 AI 配置解析（硅基流动自动共用语音密钥 + 自定义独立渠道与代理继承）
+-- 6.1 独立 AI 配置解析（密钥和代理与语音完全独立）
 local sf_ai = AIChat.resolveActiveProvider({
     ai = {
         preset = "siliconflow",
@@ -1133,9 +1420,8 @@ local sf_ai = AIChat.resolveActiveProvider({
         proxy_url = "http://127.0.0.1:7890",
     },
 })
-check_eq(sf_ai.reusing_asr_key, true, "SiliconFlow AI preset automatically reuses ASR API key when AI key is empty")
-check_eq(sf_ai.api_key, "sk-sf-shared-key", "resolved shared SiliconFlow key")
-check_eq(sf_ai.proxy_url, "http://127.0.0.1:7890", "inherited Kproxy proxy_url into AI request")
+check_eq(sf_ai.api_key, "", "AI never borrows a speech key")
+check_eq(sf_ai.proxy_url, "", "AI never borrows a speech proxy")
 
 local custom_ai = AIChat.resolveActiveProvider({
     ai = {
@@ -1147,7 +1433,6 @@ local custom_ai = AIChat.resolveActiveProvider({
     },
     asr = { api_key = "sk-sf-shared-key" },
 })
-check_eq(custom_ai.reusing_asr_key, false, "non-SiliconFlow custom endpoint uses its own independent key")
 check_eq(custom_ai.source_label, "主力渠道", "custom saved profile name shown as source_label")
 check_eq(custom_ai.model, "gemini-2.5-flash", "resolved custom AI model")
 check_eq(custom_ai.api_key, "sk-custom-key", "resolved custom AI api_key")

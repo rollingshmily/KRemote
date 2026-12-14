@@ -135,3 +135,43 @@ func TestMappedMicStallClosesBeforeASR(t *testing.T) {
 		t.Fatal("opened mic after disconnect")
 	}
 }
+
+func TestCaptureForwardsBufferedHeadAndFinalTailOnce(t *testing.T) {
+	s, _ := newMappedMic(t)
+	s.MinDuration = 20 * time.Millisecond
+	var received, completed, aborted int
+	s.BeginCapture = func(rate int) *VoiceCapture {
+		if rate != 16000 {
+			t.Fatal(rate)
+		}
+		return &VoiceCapture{
+			Push:  func(p []int16) { received += len(p) },
+			Abort: func() { aborted++ },
+			Complete: func(_ []byte, d time.Duration, _ bool) {
+				if d != 48*time.Millisecond || received != 768 {
+					t.Fatalf("audio %v: %d samples", d, received)
+				}
+				completed++
+			},
+		}
+	}
+	s.HandleControl([]byte{4, 3, 2, 4})
+	s.HandleAudio(make([]byte, 128))
+	if received != 0 {
+		t.Fatal("too-short audio has left the device")
+	}
+	s.HandleAudio(make([]byte, 256))
+	if received == 0 {
+		t.Fatal("no live audio")
+	}
+	s.HandleControl([]byte{0, 2})
+	if completed != 1 || aborted != 0 {
+		t.Fatal("unexpected completion")
+	}
+	s.HandleControl([]byte{4, 3, 2, 5})
+	s.HandleAudio(make([]byte, 384))
+	s.Shutdown()
+	if completed != 1 || aborted != 1 {
+		t.Fatal("disconnect did not abort unfinished stream")
+	}
+}

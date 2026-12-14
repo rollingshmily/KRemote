@@ -265,6 +265,12 @@ local function insertCommittedText(inputbox, owner, text)
     end
 end
 
+-- LAN edits must target the original field only, never the voice-command
+-- dispatcher, quick note or system clipboard fallback.
+M.findActiveInputTarget = findActiveInputTarget
+M.insertCommittedText = insertCommittedText
+M.isEditableInputBox = isEditableInputBox
+
 local function copyToClipboard(text)
     if Device and Device.input and type(Device.input.setClipboardText) == "function" then
         local ok = pcall(Device.input.setClipboardText, text)
@@ -386,6 +392,7 @@ function M.openQuickNoteDialog(initial_text)
     local dlg
     dlg = ChoiceDialog.editor{
         title = "随手记",
+        allow_newline = true,
         input = initial_text or "",
         input_hint = "写下你的想法，也可以按语音键输入",
         buttons = {

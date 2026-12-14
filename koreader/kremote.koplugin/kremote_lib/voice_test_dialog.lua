@@ -334,9 +334,9 @@ function VoiceTestDialog:onKRemoteVoiceText(payload)
     end
     self.live_state = "ok"
     if dur_ms > 0 and asr_ms > 0 then
-        self.live_msg = string.format("识别成功 · 录音 %.1f 秒 · 云端耗时 %d ms", dur_ms / 1000.0, asr_ms)
+        self.live_msg = string.format("识别成功 · 录音 %.1f 秒 · 录完后等待 %d ms", dur_ms / 1000.0, asr_ms)
     elseif asr_ms > 0 then
-        self.live_msg = string.format("识别成功 · 云端耗时 %d ms", asr_ms)
+        self.live_msg = string.format("识别成功 · 录完后等待 %d ms", asr_ms)
     else
         self.live_msg = "识别成功"
     end

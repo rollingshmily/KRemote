@@ -106,7 +106,15 @@ local function styleEditor(editor)
     frame.radius = dp(Theme.RADIUS.modal)
     frame.color = color.ink_soft
     if group[1] == editor.title_bar then
-        local label = Widgets.label(editor.title, 17, true, color.ink, editor.width - dp(32))
+        local width = editor.width - dp(32)
+        local action = editor._kremote_lan_button and Widgets.pill_button{
+            id = "lan_input", text = "远程输入", size = 12,
+            height = math.min(dp(30), editor.title_bar:getSize().h),
+            pad_h = dp(10), callback = editor._kremote_lan_button,
+        }
+        local label = Widgets.label(editor.title, 17, true, color.ink,
+            width - (action and (action:getSize().w + dp(8)) or 0))
+        if action then label = Widgets.row_pair(width, label, action, "center") end
         local inset = math.max(0, math.floor((editor.title_bar:getSize().h - label:getSize().h)/2))
         group[1] = FrameContainer:new{
             padding = inset, padding_left = dp(16), padding_right = dp(16),
@@ -785,6 +793,20 @@ function Notice:rebuild()
         end
         local room = sh - 2 * pad - dp(36) - body[1]:getSize().h - dp(12) - dp(20) - dp(39)
             - (detail and detail:getSize().h + dp(12) or 0)
+        if self.qr_text then
+            local side = math.floor(math.min(inner, dp(184), room - dp(90)))
+            local ok, qr = pcall(function()
+                if side < math.max(100, dp(94)) then return end
+                return require("ui/widget/qrwidget"):new{ text=self.qr_text, width=side, height=side }
+            end)
+            if ok and qr then
+                body[#body+1] = Widgets.vspace(12)
+                body[#body+1] = CenterContainer:new{ dimen=Geom:new{w=inner,h=side},qr }
+                room = room - side - dp(12)
+            else
+                self.text = self.qr_fallback or "请用同一可信 Wi-Fi 下的手机或电脑打开下方地址。"
+            end
+        end
         local text = wrappedText(self.text, 15, false, color.ink_soft, inner)
         if text:getSize().h > room then
             if text.free then text:free() end

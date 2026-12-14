@@ -5,7 +5,7 @@
 --   2. Hero 主状态卡（连接/服务/电量/识别与 AI 引擎状态 + 主开关按钮 + 浅底状态反馈横幅）
 --   3. 四分段胶囊导航（遥控设备 | 语音识别 | AI 对话 | 按键映射）
 --   4. 自适应高度内容卡片（动态测量剩余高度自动分页，绝不溢出；零空闲后台轮询）
---   5. 底部快捷工具栏（[蓝牙自检] [测语音接口] [测 AI 接口] [全刷清残影]）
+--   5. 底部快捷工具栏（[语音实测] [全刷清残影]）
 
 local CenterContainer = require("ui/widget/container/centercontainer")
 local Device = require("device")
@@ -78,13 +78,7 @@ local TAB_ITEMS = {
     { key = "keys", label = "按键映射" },
 }
 
-local ASR_PRESETS = {
-    { key = "siliconflow", label = "硅基流动", full = "硅基流动 SenseVoiceSmall", endpoint = "https://api.siliconflow.cn/v1/audio/transcriptions", model = "FunAudioLLM/SenseVoiceSmall" },
-    { key = "groq", label = "Groq", full = "Groq Whisper v3 Turbo", endpoint = "https://api.groq.com/openai/v1/audio/transcriptions", model = "whisper-large-v3-turbo" },
-    { key = "openai", label = "OpenAI", full = "OpenAI gpt-4o-mini", endpoint = "https://api.openai.com/v1/audio/transcriptions", model = "gpt-4o-mini-transcribe" },
-    { key = "custom", label = "局域网", full = "自定义 / 局域网 Whisper", endpoint = "http://192.168.1.100:8080/v1/audio/transcriptions", model = "whisper-1" },
-}
-
+local ASRProfiles = require("kremote_lib/asr_profiles")
 local VOICE_MODE_ITEMS = {
     { key = "smart_toggle", label = "智能切换" },
     { key = "hold", label = "按住说话" },
@@ -236,14 +230,7 @@ local function findActionTitle(action)
     return action
 end
 
-local function findPresetInfo(id)
-    for _, p in ipairs(ASR_PRESETS) do
-        if p.key == id then
-            return p
-        end
-    end
-    return ASR_PRESETS[1]
-end
+local findPresetInfo = ASRProfiles.find
 
 local function findVoiceModeLabel(id)
     for _, m in ipairs(VOICE_MODE_ITEMS) do
@@ -848,26 +835,6 @@ function PanelDialog:openVoiceTestDialog()
     }
 end
 
-function PanelDialog:onTestASR()
-    if not self.running then
-        self.feedback_text = "请先启动服务后再测试语音识别接口"
-        self.feedback_ok = false
-        self:rebuildLayout()
-        self:refreshScreen("ui", false)
-        return
-    end
-    local function go()
-        self:startPolledTask("正在测试语音识别…", function()
-            return self.backend:testASR()
-        end)
-    end
-    if self.plugin and self.plugin.ensureWifiReady then
-        self.plugin:ensureWifiReady(go)
-    else
-        go()
-    end
-end
-
 function PanelDialog:onTestAI()
     if not self.running then
         -- A standalone probe should never attach the current book to a test.
@@ -884,24 +851,6 @@ function PanelDialog:onTestAI()
     else
         go()
     end
-end
-
-function PanelDialog:onSimulateVoice()
-    if not self.running then
-        VoiceInject.openQuickNoteDialog("测试：这是一条来自 KRemote 的模拟语音笔记。")
-        return
-    end
-    -- async=1: daemon queues delivery, so the UI thread never deadlocks waiting on 8766.
-    local res, err = self.backend:simulateVoice("这是一条来自 KRemote 的模拟语音笔记。")
-    if res and res.ok then
-        self.feedback_text = "已投递模拟语音，可在弹窗中体验保存笔记或搜索"
-        self.feedback_ok = true
-    else
-        self.feedback_text = "模拟投递失败: " .. tostring(err)
-        self.feedback_ok = false
-    end
-    self:rebuildLayout()
-    self:refreshScreen("ui", false)
 end
 
 function PanelDialog:onShowLogs()
@@ -1266,7 +1215,7 @@ function PanelDialog:buildHeroCard(card_w, _, pad_v)
 
     local active_ai = AIChat.resolveActiveProvider(cfg)
     local line2 = string.format("语音 · %s　 AI · %s（%s）",
-        preset.label,
+        preset.full,
         asString(active_ai.source_label, "AI"),
         asString(active_ai.model, "--"))
 
@@ -1578,6 +1527,33 @@ function PanelDialog:buildDeviceRow(dev, inner_w, row_h)
     return Widgets.row_pair(inner_w, left_box, right_ops, "center")
 end
 
+function PanelDialog:showRemoteInputSettings()
+    local dialog
+    local function toggle(key, label)
+        local entry = { keep_open = true }
+        local function render()
+            entry.active = self.plugin and self.plugin:getPref(key) == true
+            entry.text = label .. (entry.active and "　开" or "　关")
+        end
+        entry.callback = function()
+            if self.plugin then self.plugin:setPref(key, not entry.active) end
+            render()
+            dialog:rebuild()
+            dialog:repaintCard()
+        end
+        render()
+        return entry
+    end
+    dialog = ChoiceDialog.show{
+        title = "远程输入", cancel_text = "完成",
+        subtitle = "默认免码，发送后直接填入当前输入框。仅在可信 Wi-Fi 下使用。",
+        options = {
+            toggle("lan_input_pin", "使用 6 位配对码"),
+            toggle("lan_input_confirm", "写入前在阅读器上确认"),
+        },
+    }
+end
+
 function PanelDialog:buildDevicesFooter(inner_w)
     local stop_on_exit = (not self.plugin) or (self.plugin:getPref("stop_on_exit") ~= false)
     local bt_follow = self:isBTFollowEnabled()
@@ -1586,8 +1562,6 @@ function PanelDialog:buildDevicesFooter(inner_w)
     local no_input = (self.plugin and self.plugin:getPref("no_input_mode")) or "ai_chat"
 
     local gap = Theme.dp(8)
-    local w1 = math.floor((inner_w - gap) / 2)
-    local w2 = math.max(w1, inner_w - w1 - gap)
     local w3a = math.floor((inner_w - gap * 2) / 3)
     local w3b = w3a
     local w3c = math.max(w3a, inner_w - w3a - w3b - gap * 2)
@@ -1652,7 +1626,7 @@ function PanelDialog:buildDevicesFooter(inner_w)
         Widgets.vspace(6),
         HorizontalGroup:new{
             align = "center",
-            Widgets.toggle_pill("pref_voice_cmd", "语音阅读指令", voice_cmds, w1, th, function()
+            Widgets.toggle_pill("pref_voice_cmd", "语音指令", voice_cmds, w3a, th, function()
                 if self.plugin then
                     self.plugin:setPref("voice_commands", not voice_cmds)
                 end
@@ -1665,7 +1639,7 @@ function PanelDialog:buildDevicesFooter(inner_w)
                 text = "无框:" .. (NO_INPUT_LABELS[no_input] or "问 AI") .. " ▾",
                 style = "default",
                 size = 12,
-                width = w2,
+                width = w3b,
                 height = th,
                 callback = function()
                     ChoiceDialog.show{
@@ -1711,6 +1685,12 @@ function PanelDialog:buildDevicesFooter(inner_w)
                         },
                     }
                 end,
+            },
+            HorizontalSpan:new{ width = gap },
+            Widgets.pill_button{
+                id = "pref_lan_input", text = "远程输入 ▾", size = 12,
+                width = w3c, height = th, style = "default",
+                callback = function() self:showRemoteInputSettings() end,
             },
         },
     }
@@ -1773,6 +1753,123 @@ end
 -- ---------------------------------------------------------------------------
 -- Tab 2: 语音识别
 -- ---------------------------------------------------------------------------
+function PanelDialog:chooseSpeechService()
+    local current = asTable(self.cfg.asr)
+    local options = {}
+    for _, p in ipairs(ASRProfiles.presets) do
+        options[#options+1] = {
+            text = p.full, active = p.key == ASRProfiles.key(current.preset),
+            callback = function()
+                self:saveConfigField(function(c) ASRProfiles.select(c, p.key) end, "语音识别已切换到 " .. p.full)
+            end,
+        }
+    end
+    ChoiceDialog.show{ title = "选择语音识别服务", subtitle = "豆包、科大讯飞边录边传。百炼和腾讯云可切换模式", options = options }
+end
+
+function PanelDialog:chooseBailianModel()
+    local current = self.cfg.asr.preset
+    local options = {}
+    for _, item in ipairs(ASRProfiles.bailianModels) do
+        options[#options+1] = {
+            text = item.label, active = current == item.key,
+            callback = function()
+                self:saveConfigField(function(c)
+                    if c.asr.preset == current then ASRProfiles.setBailianModel(c.asr, item.key) end
+                end, "阿里云百炼 · " .. item.label)
+            end,
+        }
+    end
+    ChoiceDialog.show{ title = "阿里云百炼 · 识别模型",
+        subtitle = "各模型额度独立。实时会边录边传，切换时自动匹配接口", options = options }
+end
+
+function PanelDialog:editSpeechFields(fields, title, cursor, parameters)
+    local speech = asTable(self.cfg.asr)
+    local id = speech.preset or "siliconflow"
+    local options = {}
+    if parameters and ASRProfiles.key(id) == "qwen" then
+        options[1] = {
+            text = "识别模型　" .. ASRProfiles.find(id).label,
+            callback = function() self:chooseBailianModel() end,
+        }
+    end
+    for _, f in ipairs(fields) do
+        local i = #options + 1
+        local name, label, hint, secret = unpack(f)
+        local value = tostring(speech[name] or (name == "timeout_s" and 18 or ""))
+        local display = secret and "已填写" or value
+        if value == "" then display = "未填写" end
+        options[i] = {
+            text = label .. "　" .. display,
+            callback = function()
+                self:promptInput(label, value, hint, function(v)
+                    v = trimStr(v)
+                    if name == "timeout_s" then
+                        v = tonumber(v)
+                        if not v or v < 1 or v > 150 or v ~= math.floor(v) then
+                            VoiceInject.showToast("等待时间请填 1 至 150 的整数", 2, "!")
+                            return
+                        end
+                    elseif name == "endpoint" then
+                        local live = ASRProfiles.find(id).endpoint:match("^wss:")
+                        if not ((live and v:match("^wss://[^/ ]+")) or (not live and v:match("^https?://[^/ ]+"))) then
+                            VoiceInject.showToast(live and "请输入 wss:// 接口地址" or "请输入 http:// 或 https:// 接口地址", 2, "!")
+                            return
+                        end
+                    elseif name == "model" and v == "" then
+                        v = ASRProfiles.find(id).model
+                    end
+                    self:saveConfigField(function(c)
+                        if (c.asr.preset or "siliconflow") ~= id then return end
+                        if name == "endpoint" then ASRProfiles.setEndpoint(c.asr, v)
+                        else c.asr[name] = v end
+                    end, label .. " 已保存")
+                    if #options > 1 then self:editSpeechFields(fields, title, math.min(i+1, #options), parameters) end
+                end, secret and "password" or nil)
+            end,
+        }
+    end
+    if parameters and ASRProfiles.key(id) == "tencent" then
+        local live = id == "tencent_live"
+        options[#options+1] = {
+            text = live and "切回自动选择（录完上传）" or "改用实时识别（边录边传）",
+            callback = function()
+                self:saveConfigField(function(c)
+                    if c.asr.preset == id then ASRProfiles.setTencentLive(c.asr, not live) end
+                end, live and "腾讯云已切回自动选择" or "腾讯云已启用实时识别")
+            end,
+        }
+    end
+    if #options == 1 then return options[1].callback() end
+    local notes = {
+        tencent = "60 秒内用一句话，超过 60 秒自动用极速版",
+        tencent_live = "实时识别会在录音过程中上传语音",
+        xfyun = not parameters and "按讯飞「Websocket服务接口认证信息」从上到下填写" or nil,
+        wechat = "填 AppID 和 AppSecret，或只填 access_token",
+        custom = "支持完整语音转写接口或 /v1 基址",
+        doubao_file = "录音将发到自备中转服务，直连请选择豆包流式",
+    }
+    ChoiceDialog.show{ title = title .. " · " .. ASRProfiles.find(id).full,
+        subtitle = notes[id] or "逐项保存，完成后返回", options = options, cursor_idx = cursor }
+end
+
+function PanelDialog:showSpeechQuota()
+    local info = ASRProfiles.quota(asTable(self.cfg.asr))
+    if info.url then
+        info.ok_text, info.cancel_text = "控制台二维码", "关闭"
+        info.ok_callback = function()
+            local ok, qr = pcall(function()
+                local side = math.min(Theme.dp(300), math.floor(math.min(Theme.screenWidth(), Theme.screenHeight()) * 0.8))
+                return require("ui/widget/qrmessage"):new{ text = info.url, width = side, height = side }
+            end)
+            if ok then UIManager:show(qr)
+            else ChoiceDialog.notice{ title = "控制台地址", text = info.url } end
+        end
+    end
+    ChoiceDialog.notice(info)
+end
+
 function PanelDialog:buildVoiceCard(card_w, inner_w, card_pad_v, avail_h, compact)
     local cfg = asTable(self.cfg)
     local asr = asTable(cfg.asr)
@@ -1781,11 +1878,9 @@ function PanelDialog:buildVoiceCard(card_w, inner_w, card_pad_v, avail_h, compac
     local ctrl_h = compact and Theme.dp(32) or Theme.dp(Theme.METRICS.ctrl_h)
     local gap_v = compact and 6 or 9
 
-    local preset_items = {}
-    for _, p in ipairs(ASR_PRESETS) do
-        preset_items[#preset_items + 1] = { key = p.key, label = p.label }
-    end
-
+    local id = asr.preset or "siliconflow"
+    local pre = ASRProfiles.find(id)
+    local quota_w = math.min(Theme.dp(82), math.floor(seg_w * 0.36))
     local preset_row = HorizontalGroup:new{
         align = "center",
         CenterContainer:new{
@@ -1793,22 +1888,16 @@ function PanelDialog:buildVoiceCard(card_w, inner_w, card_pad_v, avail_h, compac
             Widgets.label("识别服务", 13, true, Theme.color.ink, label_w),
         },
         Widgets.hspace(8),
-        Widgets.capsule_selector{
-            id_prefix = "asr_preset",
-            items = preset_items,
-            active = asr.preset or "siliconflow",
-            width = seg_w,
-            height = ctrl_h,
-            size = 12,
-            on_select = function(key)
-                local p = findPresetInfo(key)
-                self:saveConfigField(function(c)
-                    c.asr = c.asr or {}
-                    c.asr.preset = p.key
-                    c.asr.endpoint = p.endpoint
-                    c.asr.model = p.model
-                end, "已切换预设: " .. p.full)
-            end,
+        Widgets.pill_button{
+            id = "choose_asr_service", text = pre.full .. "  ▾", width = seg_w - quota_w - Theme.dp(6),
+            size = 12, height = ctrl_h, style = "outline_strong",
+            callback = function() self:chooseSpeechService() end,
+        },
+        Widgets.hspace(6),
+        Widgets.pill_button{
+            id = "asr_quota", text = "额度说明", width = quota_w,
+            size = 12, height = ctrl_h, style = "default",
+            callback = function() self:showSpeechQuota() end,
         },
     }
 
@@ -1888,33 +1977,41 @@ function PanelDialog:buildVoiceCard(card_w, inner_w, card_pad_v, avail_h, compac
         }, btns, "center")
     end
 
+    local credentials = ASRProfiles.credentials(id)
     local masked = Backend.maskKey(asr.api_key)
+    local key_note = masked ~= "" and ("已填写 · " .. masked) or "未填写"
+    if id == "custom" and masked == "" then key_note = "局域网免鉴权服务可留空" end
+    if #credentials > 1 then
+        local names = {}
+        for _, f in ipairs(credentials) do
+            if trimStr(asr[f[1]]) == "" and not (id=="wechat" and f[1]=="app_id") then
+                names[#names+1] = f[2]
+            end
+        end
+        if #names > 0 then key_note = "待填 " .. table.concat(names, "、") end
+    end
     local key_row = makeSettingRow(
-        "asr_key",
-        "API 密钥",
-        masked ~= "" and ("当前密钥: " .. masked) or "未配置（推荐硅基流动免费 SenseVoiceSmall）",
+        "asr_key", "语音服务凭证", key_note,
         Widgets.pill_button{
             id = "edit_api_key",
             text = masked ~= "" and "修改密钥" or "填写密钥",
             style = masked ~= "" and "default" or "solid",
-            size = 12,
-            height = Theme.dp(30),
-            pad_h = Theme.dp(12),
-            callback = function()
-                self:promptInput("语音识别密钥", asr.api_key or "", "填写服务商提供的 API Key", function(val)
-                    self:saveConfigField(function(c)
-                        c.asr = c.asr or {}
-                        c.asr.api_key = val
-                    end, "语音识别密钥已保存")
-                end, "password")
-            end,
+            size = 12, height = Theme.dp(30), pad_h = Theme.dp(12),
+            callback = function() self:editSpeechFields(credentials, "语音凭证") end,
         }
     )
 
     local param_row = makeSettingRow(
         "asr_param",
-        "模型与语言",
-        string.format("%s · 语言 %s", tostring(asr.model or ""), tostring(asr.language or "zh")),
+        "识别参数",
+        id == "doubao_file" and (trimStr(asr.upload_url) == "" and "待填录音中转地址" or "已设置录音中转")
+            or id == "custom" and (trimStr(asr.endpoint) == "" and "请填写接口 URL 和模型" or asString(asr.model))
+            or id == "tencent" and "自动 · 60 秒内用一句话，超出用极速版"
+            or id == "tencent_live" and "实时识别 · 边录边传"
+            or id == "doubao" and "流式识别 2.0 · 边录边传"
+            or id == "xfyun" and "语音听写 · 边录边传"
+            or pre.label
+            or string.format("%s · 语言 %s", asString(asr.model, pre.model), asString(asr.language,"zh")),
         Widgets.pill_button{
             id = "edit_asr_params",
             text = "修改参数",
@@ -1922,6 +2019,9 @@ function PanelDialog:buildVoiceCard(card_w, inner_w, card_pad_v, avail_h, compac
             height = Theme.dp(30),
             pad_h = Theme.dp(12),
             callback = function()
+                if id ~= "siliconflow" then
+                    return self:editSpeechFields(ASRProfiles.parameters(id), "识别参数", nil, true)
+                end
                 if MultiInputDialog and type(MultiInputDialog.new) == "function" then
                     local mdlg
                     mdlg = ChoiceDialog.editor{
@@ -1959,7 +2059,7 @@ function PanelDialog:buildVoiceCard(card_w, inner_w, card_pad_v, avail_h, compac
                                         self:saveConfigField(function(c)
                                             c.asr = c.asr or {}
                                             if trimStr(f[1]) ~= "" then c.asr.model = trimStr(f[1]) end
-                                            if trimStr(f[2]) ~= "" then c.asr.endpoint = trimStr(f[2]) end
+                                            if trimStr(f[2]) ~= "" then ASRProfiles.setEndpoint(c.asr, trimStr(f[2])) end
                                             if trimStr(f[3]) ~= "" then c.asr.language = trimStr(f[3]) end
                                         end, "语音识别模型与接口参数已保存")
                                     end,
@@ -1995,7 +2095,7 @@ function PanelDialog:buildVoiceCard(card_w, inner_w, card_pad_v, avail_h, compac
                             text = "修改接口 URL (" .. tostring(asr.endpoint or "") .. ")",
                             callback = function()
                                 self:promptInput("输入 ASR 接口 URL", asr.endpoint or "", "https://.../v1/audio/transcriptions", function(val)
-                                    self:saveConfigField(function(c) c.asr.endpoint = val end, "接口 URL 已更新")
+                                    self:saveConfigField(function(c) ASRProfiles.setEndpoint(c.asr, trimStr(val)) end, "接口 URL 已更新")
                                 end)
                             end,
                         },
@@ -2015,12 +2115,12 @@ function PanelDialog:buildVoiceCard(card_w, inner_w, card_pad_v, avail_h, compac
 
     local proxy_val = asString(asr.proxy_url)
     local has_kproxy = (proxy_val == "http://127.0.0.1:7890")
-    local proxy_sub = (proxy_val ~= "") and ("当前代理: " .. proxy_val) or "当前直连 Wi-Fi（语音与 AI 海外接口均可一键联动 Kproxy）"
+    local proxy_sub = (proxy_val ~= "") and ("当前代理: " .. proxy_val) or "当前语音服务直连 Wi-Fi"
     local proxy_btns = HorizontalGroup:new{
         align = "center",
         Widgets.pill_button{
             id = "toggle_kproxy",
-            text = has_kproxy and "✓ Kproxy" or "联动 Kproxy",
+            text = has_kproxy and "✓ Kproxy" or "启用 Kproxy",
             style = has_kproxy and "outline_strong" or "default",
             size = 11,
             height = Theme.dp(30),
@@ -2051,29 +2151,6 @@ function PanelDialog:buildVoiceCard(card_w, inner_w, card_pad_v, avail_h, compac
     }
     local proxy_row = makeSettingRow("asr_proxy", "网络代理", proxy_sub, proxy_btns)
 
-    local diag_sub
-    if hw_info.connected then
-        diag_sub = hw_info.badge .. " · " .. (hw_info.hands_free_supported and "原装支持单点与长按" or "兼容款仅支持按住说话") .. " · 点右侧按键试音"
-    else
-        diag_sub = "连接遥控器可自动鉴别原装/兼容版本，并在窗内按语音键实测识别文字"
-    end
-    local diag_row = makeSettingRow(
-        "voice_diag",
-        "验机与语音测试",
-        diag_sub,
-        Widgets.pill_button{
-            id = "open_voice_test",
-            text = "打开测试窗",
-            style = "solid",
-            size = 12,
-            height = Theme.dp(30),
-            pad_h = Theme.dp(12),
-            callback = function()
-                self:openVoiceTestDialog()
-            end,
-        }
-    )
-
     local top_controls = VerticalGroup:new{
         align = "left",
         preset_row,
@@ -2082,7 +2159,7 @@ function PanelDialog:buildVoiceCard(card_w, inner_w, card_pad_v, avail_h, compac
         Widgets.vspace(gap_v),
         gain_row,
     }
-    local detail_rows = { diag_row, key_row, param_row, proxy_row }
+    local detail_rows = { key_row, param_row, proxy_row }
 
     -- 若屏幕高度充足则一页完整展示；紧凑/横屏/小屏则按可用高度自动拆分多页，确保绝不垂直溢出
     local border = math.max(1, Theme.dp(1))
@@ -2090,8 +2167,6 @@ function PanelDialog:buildVoiceCard(card_w, inner_w, card_pad_v, avail_h, compac
         align = "left",
         top_controls,
         Widgets.vspace(gap_v),
-        Widgets.hairline(inner_w, Theme.color.hair),
-        diag_row,
         Widgets.hairline(inner_w, Theme.color.hair),
         key_row,
         Widgets.hairline(inner_w, Theme.color.hair),
@@ -2149,7 +2224,6 @@ end
 function PanelDialog:mergedAIChannelList()
     local cfg = asTable(self.cfg)
     local ai_cfg = asTable(cfg.ai)
-    local asr_cfg = asTable(cfg.asr)
     local cur_ep = asString(ai_cfg.endpoint, "https://api.siliconflow.cn/v1/chat/completions")
     local cur_model = asString(ai_cfg.model, "Qwen/Qwen2.5-7B-Instruct")
     local cur_preset = asString(ai_cfg.preset, "")
@@ -2182,7 +2256,7 @@ function PanelDialog:mergedAIChannelList()
         end
     end
 
-    -- 若当前生效配置不在已存渠道列表中（例如默认「硅基流动共用语音密钥」或临时预设），置顶展示在第一行
+    -- 若当前生效配置不在已存渠道列表中，置顶展示在第一行
     if not matched_active then
         local active_info = AIChat.resolveActiveProvider(cfg)
         table.insert(list, 1, {
@@ -2192,7 +2266,6 @@ function PanelDialog:mergedAIChannelList()
             endpoint = cur_ep,
             model = cur_model,
             api_key = asString(ai_cfg.api_key, ""),
-            reusing_asr = active_info.reusing_asr_key == true or (trimStr(ai_cfg.api_key) == "" and trimStr(asr_cfg.api_key) ~= "" and cur_ep:lower():find("siliconflow", 1, true) ~= nil),
             active = true,
             deletable = false,
         })
@@ -2258,7 +2331,7 @@ function PanelDialog:openAIProfileForm(initial, edit_profile_idx)
         { label = "渠道名称", value = init_name, hint = "例如 DeepSeek" },
         { label = "接口地址", value = init_ep, hint = "https://api.example.com/v1" },
         { label = "模型 ID", value = init_model, hint = "例如 deepseek-chat" },
-        { label = "API Key", value = init_key, hint = "硅基流动可留空，共用语音密钥", secret = true },
+        { label = "API Key", value = init_key, hint = "填写阅读 AI 的 API Key", secret = true },
     }
     local form
     local options = {}
@@ -2327,30 +2400,30 @@ function PanelDialog:openAIPresetTemplates()
         opts[#opts + 1] = {
             text = pre.label,
             callback = function()
-                if pre.reuse_asr_key then
-                    self:saveConfigField(function(c)
-                        c.ai = c.ai or {}
-                        c.ai.preset = pre.key
-                        c.ai.handler = pre.handler
-                        c.ai.endpoint = pre.endpoint
-                        c.ai.model = pre.model
-                        c.ai.api_key = ""
-                    end, "已启用预设: " .. pre.label)
-                else
-                    self:openAIProfileForm({
-                        name = pre.short,
-                        handler = pre.handler,
-                        endpoint = pre.endpoint,
-                        model = pre.model,
-                        api_key = "",
-                    }, nil)
-                end
+                self:openAIProfileForm({
+                    name = pre.key == "siliconflow_dsv3" and "硅基流动 DeepSeek" or pre.short,
+                    handler = pre.handler,
+                    endpoint = pre.endpoint,
+                    model = pre.model,
+                    api_key = "",
+                }, nil)
             end,
         }
     end
+    opts[#opts+1] = {
+        text = "阅读 AI 网络代理 · " .. (trimStr(asTable(self.cfg.ai).proxy_url) == "" and "直连" or "已配置"),
+        callback = function()
+            self:promptInput("阅读 AI 网络代理（留空直连）", asTable(self.cfg.ai).proxy_url, "http://127.0.0.1:7890", function(v)
+                self:saveConfigField(function(c)
+                    c.ai = c.ai or {}
+                    c.ai.proxy_url = trimStr(v)
+                end, "阅读 AI 代理已保存")
+            end)
+        end,
+    }
     ChoiceDialog.show{
         title = "从常用 AI 预设模板添加",
-        subtitle = "硅基流动模板可直接共用语音密钥；其他模板点选后在单屏表单填入 Key 即可",
+        subtitle = "选择模板后单独填写阅读 AI 密钥",
         options = opts,
     }
 end
@@ -2522,7 +2595,7 @@ function PanelDialog:buildAIChannelRow(ch, idx_tag, inner_w, row_h)
     local bullet = ch.active and "◉" or "○"
     local line1 = string.format("%s %s · %s", bullet, asString(ch.name, "AI"), asString(ch.model, "--"))
     local masked = Backend.maskKey(ch.api_key)
-    local key_note = ch.reusing_asr and "共用语音密钥" or (masked ~= "" and masked or "未填密钥")
+    local key_note = (masked ~= "" and masked or "未填密钥")
     local line2 = string.format("   %s · %s", shortHost(ch.endpoint), key_note)
 
     local col = VerticalGroup:new{
@@ -2592,28 +2665,6 @@ function PanelDialog:buildKeysHeader(inner_w, total_pages)
                 UINav.setShowTargetNumbers(not numbered)
                 self.feedback_text = numbered and "已关闭目标编号" or "按方向键时显示可选目标的边框和编号"
                 self.feedback_ok = true
-                self:rebuildLayout()
-                self:refreshScreen("ui", false)
-            end,
-        },
-        Widgets.hspace(6),
-        Widgets.pill_button{
-            id = "keys_sim_next",
-            text = "试翻下一页",
-            size = 11,
-            height = btn_h,
-            pad_h = Theme.dp(9),
-            callback = function()
-                if not self.running then
-                    self.feedback_text = "请先启动服务再测试按键事件"
-                    self.feedback_ok = false
-                    self:rebuildLayout()
-                    self:refreshScreen("ui", false)
-                    return
-                end
-                local _, err = self.backend:simulateKey("down", "click")
-                self.feedback_text = err and ("模拟失败: " .. tostring(err)) or "已模拟发送「向下翻页」事件到 KOReader"
-                self.feedback_ok = (err == nil)
                 self:rebuildLayout()
                 self:refreshScreen("ui", false)
             end,
@@ -2826,17 +2877,6 @@ function PanelDialog:buildBottomBar()
     return HorizontalGroup:new{
         align = "center",
         Widgets.pill_button{
-            id = "bot_check_bt",
-            text = "蓝牙自检",
-            size = 12,
-            height = btn_h,
-            pad_h = pad_h,
-            callback = function()
-                self:onCheckBT()
-            end,
-        },
-        Widgets.hspace(8),
-        Widgets.pill_button{
             id = "bot_test_asr",
             text = "语音实测",
             size = 12,
@@ -2844,17 +2884,6 @@ function PanelDialog:buildBottomBar()
             pad_h = pad_h,
             callback = function()
                 self:openVoiceTestDialog()
-            end,
-        },
-        Widgets.hspace(8),
-        Widgets.pill_button{
-            id = "bot_test_ai",
-            text = "测 AI 接口",
-            size = 12,
-            height = btn_h,
-            pad_h = pad_h,
-            callback = function()
-                self:onTestAI()
             end,
         },
         Widgets.hspace(8),

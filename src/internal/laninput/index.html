@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+<meta name="color-scheme" content="light dark">
+<title>KRemote · 远程输入</title>
+<style>
+:root{--bg:#f4f4ee;--ink:#172e2b;--muted:#5e706a;--line:#d7ded6;--surface:#fff;--soft:#eef3eb;--accent:#136552;--on:#fff;--warn:#b04327;--shadow:0 12px 40px #1c412609}
+@media(prefers-color-scheme:dark){:root{--bg:#101917;--ink:#eff8f2;--muted:#a9beb5;--line:#354842;--surface:#182521;--soft:#22332c;--accent:#8bddb6;--on:#102a20;--warn:#ffa387;--shadow:none}}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+body{margin:0;color:var(--ink);background:var(--bg);font:16px/1.6 system-ui,-apple-system,"PingFang SC",sans-serif}
+main{width:min(100% - 32px,620px);margin:clamp(16px,4vh,60px) auto;padding-bottom:24px}
+header,.row,.brand,.state,.modes{display:flex;align-items:center}
+header,.row{justify-content:space-between;gap:8px}
+header{margin:0 4px 24px}
+.brand{font-size:21px;font-weight:720;letter-spacing:-.7px;gap:10px}
+svg{display:block;color:var(--accent)}
+.state{gap:7px;font-size:13px;color:var(--muted)}
+.state:before{content:"";width:8px;height:8px;background:currentColor;border-radius:50%}
+.ready{color:var(--accent)}
+article{background:var(--surface);padding:clamp(20px,5vw,36px);border:1px solid var(--line);border-radius:24px;box-shadow:var(--shadow)}
+h1{font-size:clamp(23px,5vw,28px);line-height:1.35;letter-spacing:-.5px;margin:0 0 10px}
+p{margin:0;color:var(--muted);font-size:15px}
+form>p{margin-bottom:22px}
+label{font-weight:600;font-size:14px}
+input,textarea,button{font:inherit;color:inherit}
+input,textarea{width:100%;padding:14px 16px;border:1px solid var(--line);background:var(--bg);border-radius:13px;display:block;margin:10px 0}
+input:focus,textarea:focus,button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+#pin{font-size:28px;letter-spacing:.42em;font-variant-numeric:tabular-nums;text-align:center;padding-left:calc(16px + .42em)}
+textarea{resize:vertical;min-height:155px;height:clamp(235px,calc(var(--view,100vh) - 392px),680px);line-height:1.7;font-size:18px;white-space:pre-wrap;overflow-wrap:anywhere;scroll-padding-block:12px}
+.editing main{width:min(100% - 48px,940px);margin:22px auto 0;padding-bottom:12px}
+.editing header{margin-bottom:16px}
+.editing article{padding:24px 30px}
+#compose>p{margin-bottom:10px}
+#compose .row{justify-content:flex-start}
+#count{font-variant-numeric:tabular-nums;margin-left:auto}
+#compose .actions{display:flex;align-items:stretch;gap:16px;margin-top:18px}
+#compose .modes{flex:1;margin:0}
+#compose .primary{margin:0;width:36%}
+#compose .modes[hidden]+.primary{width:100%}
+#value{font-size:18px;padding:20px 16px}
+#compose #tip{margin:10px 0 0}
+#compose textarea,#compose input{margin:6px 0 0}
+#compose .row button{min-width:44px}
+#compose textarea:focus{outline-offset:1px}
+button{border:none;cursor:pointer;background:transparent;color:var(--accent);padding:6px;min-height:40px;font-size:14px;font-weight:600;border-radius:10px;touch-action:manipulation}
+button:hover{background:var(--soft)}
+button:disabled{opacity:.55;cursor:default}
+.primary{display:block;background:var(--accent);width:100%;color:var(--on);border-radius:13px;margin-top:22px;font-size:16px;min-height:52px;font-weight:650}
+.primary:hover{background:var(--accent);filter:brightness(.93)}
+.modes{background:var(--soft);border-radius:12px;padding:4px;gap:4px;margin-top:12px}
+.modes button{flex:1;color:var(--muted)}
+.modes [aria-pressed=true]{color:var(--accent);background:var(--surface);box-shadow:0 1px 5px #0f352413}
+small,footer{font-size:13px;color:var(--muted)}
+footer{margin:18px 8px;text-align:center}
+#error{color:var(--warn);margin-top:16px}
+#sent{text-align:center;padding:15px 0}
+#sent svg{margin:0 auto 16px}
+#tip{text-align:center;margin-top:12px;font-size:13px}
+@media(max-width:640px){
+  main,.editing main{width:calc(100% - 24px);margin:14px auto 0;padding-bottom:max(12px,env(safe-area-inset-bottom))}
+  header,.editing header{margin-bottom:12px}
+  article,.editing article{padding:18px 16px;border-radius:18px}
+  #compose .actions{flex-direction:column;gap:10px;margin-top:14px}
+  #compose .primary{width:100%}
+  #tip{display:none}
+  textarea{height:clamp(210px,calc(var(--view,100vh) - 405px),570px);font-size:17px;padding:12px;resize:none}
+  #compose .row{gap:4px}
+  #compose .row button{padding:3px}
+  #compose label{font-size:13px}
+  footer{margin:12px 0 0;font-size:12px}
+}
+.compact.editing main{margin:4px auto;padding:0}
+.compact.editing article{padding:8px 12px;border-radius:14px}
+.compact.editing header,.compact.editing footer,.compact #compose h1,.compact #compose>p{display:none}
+.compact #compose .actions{flex-direction:row;gap:8px;margin-top:10px}
+.compact #compose .primary{width:32%;min-height:42px;font-size:14px}
+.compact #compose .modes button{min-height:36px;font-size:13px;padding:3px}
+.compact #compose textarea{height:clamp(96px,calc(var(--view,100vh) - 145px),430px);min-height:96px;padding:9px 12px}
+@media(max-width:365px){.compact #compose .actions{flex-direction:column}.compact #compose .primary{width:100%}.compact #compose textarea{height:max(92px,calc(var(--view,100vh) - 190px))}}
+</style>
+<script src="/nacl.js" defer></script><script src="/input.js" defer></script>
+</head>
+<body>
+<main>
+<header>
+<div class="brand"><svg width="32" height="32" viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="2" width="23" height="28" rx="5"/><path d="M10 10v12m0-5 8-7m-5 5 6 7M26 9h3m-3 5h3"/></svg>KRemote</div>
+<span id="status" class="state" role="status">正在连接…</span>
+</header>
+<article>
+<form id="pair" hidden autocomplete="off">
+<h1>连接到阅读器</h1>
+<p>打开 KOReader 的远程输入，填入屏幕上的 6 位配对码。</p>
+<label for="pin">配对码</label>
+<input id="pin" inputmode="numeric" autocomplete="off" maxlength="6" pattern="[0-9]{6}" placeholder="000000" required>
+<button class="primary" id="connect" disabled>连接阅读器</button>
+</form>
+<form id="compose" hidden autocomplete="off">
+<h1 id="heading">远程输入</h1>
+<p id="instruction">发送后直接填入阅读器当前输入框。</p>
+<div class="row"><label id="label" for="body">输入内容</label><small id="count">0 / 4096</small><button type="button" id="reveal" hidden>显示</button><button id="clear" type="button">清空</button></div>
+<textarea id="body" wrap="soft" autocapitalize="off" autocorrect="off" placeholder="在这里输入或粘贴文字…" autocomplete="off" spellcheck="false"></textarea>
+<input id="value" hidden type="password" placeholder="粘贴到这里" autocomplete="new-password" spellcheck="false" autocapitalize="off" autocorrect="off">
+<div class="actions">
+<div class="modes" id="modes" role="group" aria-label="写入方式">
+<button type="button" id="insert" aria-pressed="true">插入光标处</button>
+<button type="button" id="replace" aria-pressed="false">替换全部</button>
+</div>
+<button class="primary" id="send" disabled>发送到阅读器</button>
+</div>
+<p id="tip">⌘ / Ctrl + Enter 发送</p>
+</form>
+<section id="sent" hidden>
+<svg width="48" height="48" viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="3"><circle cx="24" cy="24" r="21"/><path d="m13 24 8 8 15-16"/></svg>
+<h1 id="result">已发送到阅读器</h1>
+<p>要填写下一项，请在新输入框打开远程输入。地址相同时可直接在此重新连接。</p>
+<button type="button" id="again" class="primary">继续输入</button>
+</section>
+<p id="error" role="alert" hidden></p>
+</article>
+<footer>仅在可信 Wi-Fi 下使用 · 每次连接只接收一条内容</footer>
+</main>
+</body></html>

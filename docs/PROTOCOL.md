@@ -31,5 +31,6 @@
 
 ## 4. 本地通信端口
 
-- `127.0.0.1:8765`: `kremote` 守护进程控制 HTTP API（`/status` `/scan` `/pair` `/connect` `/disconnect` `/forget` `/config` `/logs` `/test/asr` `/simulate/key` `/simulate/voice`）。
+- `127.0.0.1:8765`: `kremote` 守护进程控制 HTTP API（`/status` `/scan` `/pair` `/connect` `/disconnect` `/forget` `/config` `/logs` `/test/asr` `/test/ai`）。
 - `127.0.0.1:8766`: `kremote.koplugin` 内置 `SimpleTCPServer` 事件与语音注入端口（`/koreader/event/...`、`/koreader/voice/state`、`/koreader/voice/text`）。
+- 远程输入仅在接收窗口打开时监听 Wi-Fi 地址，优先使用 TCP 8089。该独立进程只接收一次加密输入，不提供遥控器控制接口。

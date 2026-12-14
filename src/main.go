@@ -16,13 +16,16 @@ import (
 
 	"kremote/internal/ble"
 	"kremote/internal/daemon"
+	"kremote/internal/laninput"
 	"kremote/internal/mtk"
 	"kremote/internal/update"
 )
 
-var Version = "v0.8.1"
+var Version = "v0.10.5"
 
 func main() {
+	guard := flag.Bool("lan-input-guard", false, "Manage a Kindle remote input listener on FD 3")
+	remoteInput := flag.Bool("lan-input", false, "Receive a single local network edit over stdio")
 	aiStdio := flag.Bool("ai-stdio", false, "Run a single reading AI request over standard input/output")
 	modeDaemon := flag.Bool("daemon", false, "Run KRemote background daemon")
 	modeCheckBT := flag.Bool("check-bt", false, "Probe PW6 /dev/stpbt and run HCI Reset hardware self-test")
@@ -35,6 +38,24 @@ func main() {
 	target := flag.String("target", "", "Expected release tag")
 	digest := flag.String("digest", "", "Expected SHA-256")
 	flag.Parse()
+	if *guard {
+		if err := laninput.RunGuard(); err != nil {
+			fmt.Fprintln(os.Stderr, "[LAN]", err)
+			os.Exit(1)
+		}
+		return
+	}
+	if *remoteInput {
+		trace := os.Stderr
+		if data := os.Getenv("KREMOTE_DATA_DIR"); data != "" {
+			if f, err := os.OpenFile(filepath.Join(data, "lan-input.log"), os.O_APPEND|os.O_WRONLY, 0600); err == nil {
+				defer f.Close()
+				trace = f
+			}
+		}
+		laninput.Run(os.Stdin, os.Stdout, trace)
+		return
+	}
 	if *aiStdio {
 		daemon.RunReadingChat(os.Stdin, os.Stdout)
 		return

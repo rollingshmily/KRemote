@@ -101,15 +101,9 @@ func prepareChat(in AIChatHTTPRequest, cfg Config) (llm.ChatRequest, error) {
 	if chatReq.APIKey == "" {
 		chatReq.APIKey = strings.TrimSpace(cfg.AI.APIKey)
 	}
-	// Automatic SiliconFlow API key reuse when AI endpoint targets SiliconFlow and no separate AI key was set.
-	if chatReq.APIKey == "" && strings.Contains(strings.ToLower(chatReq.Endpoint), "siliconflow") {
-		chatReq.APIKey = strings.TrimSpace(cfg.ASR.APIKey)
-	}
+
 	if chatReq.ProxyURL == "" {
 		chatReq.ProxyURL = strings.TrimSpace(cfg.AI.ProxyURL)
-	}
-	if chatReq.ProxyURL == "" {
-		chatReq.ProxyURL = strings.TrimSpace(cfg.ASR.ProxyURL)
 	}
 	if chatReq.Temperature <= 0 {
 		chatReq.Temperature = cfg.AI.Temperature
@@ -323,27 +317,13 @@ func (d *Daemon) handleAIStatus(w http.ResponseWriter, r *http.Request) {
 
 func (d *Daemon) TestAI(ctx context.Context) (string, string, int64, error) {
 	cfg := d.GetConfig()
-	ep := strings.TrimSpace(cfg.AI.Endpoint)
-	key := strings.TrimSpace(cfg.AI.APIKey)
-	if key == "" && strings.Contains(strings.ToLower(ep), "siliconflow") {
-		key = strings.TrimSpace(cfg.ASR.APIKey)
-	}
-	proxy := strings.TrimSpace(cfg.AI.ProxyURL)
-	if proxy == "" {
-		proxy = strings.TrimSpace(cfg.ASR.ProxyURL)
-	}
-	req := llm.ChatRequest{
-		Handler:     cfg.AI.Handler,
-		Endpoint:    ep,
-		APIKey:      key,
-		Model:       cfg.AI.Model,
-		ProxyURL:    proxy,
-		Temperature: 0.2,
-		MaxTokens:   32,
-		Stream:      false,
-		Messages: []llm.Message{
-			{Role: "user", Content: "请只回复“OK”两个字母。"},
-		},
+	stream := false
+	req, err := prepareChat(AIChatHTTPRequest{
+		Temperature: 0.2, MaxTokens: 32, Stream: &stream,
+		Messages: []llm.Message{{Role: "user", Content: "请只回复“OK”两个字母。"}},
+	}, cfg)
+	if err != nil {
+		return "", cfg.AI.Model, 0, err
 	}
 	if d.LLMClient == nil {
 		d.LLMClient = llm.NewClient()

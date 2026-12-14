@@ -327,6 +327,10 @@ do_bt_restore() {
 
 cmd="${1:-status}"
 case "$cmd" in
+    lan-input)
+        sync_binary
+        exec "$BIN_RUN" --lan-input
+        ;;
     ai-stdio)
         sync_binary
         exec "$BIN_RUN" --ai-stdio
@@ -339,7 +343,7 @@ case "$cmd" in
 	bt-off) do_bt_off ;;
 	bt-restore) do_bt_restore ;;
 	*)
-		printf 'Usage: %s {start|stop|restart|status|ai-stdio|check-bt|bt-off|bt-restore}\n' "$0" >&2
+		printf 'Usage: %s {start|stop|restart|status|ai-stdio|lan-input|check-bt|bt-off|bt-restore}\n' "$0" >&2
 		exit 2
 		;;
 esac

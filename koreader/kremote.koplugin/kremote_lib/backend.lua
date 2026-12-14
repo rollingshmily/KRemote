@@ -1,3 +1,4 @@
+local ASRProfiles = require("kremote_lib/asr_profiles")
 local http = require("socket.http")
 local ltn12 = require("ltn12")
 
@@ -23,7 +24,7 @@ local worker_ok, Worker = pcall(require, "kremote_lib/reading_worker")
 local Backend = {}
 Backend.__index = Backend
 
-Backend.VERSION = "v0.8.1"
+Backend.VERSION = "v0.10.5"
 Backend.API_BASE = "http://127.0.0.1:8765"
 Backend.DEFAULT_PID_FILE = "/tmp/kremote_run/kremote.pid"
 
@@ -453,7 +454,7 @@ function Backend:loadLocalConfig()
             if not parsed.data_dir or parsed.data_dir == "" or isLegacyPluginRuntimeDir(parsed.data_dir) then
                 parsed.data_dir = self.data_dir
             end
-            return parsed
+            return ASRProfiles.migrate(parsed)
         end
     end
     return {
@@ -501,7 +502,7 @@ function Backend:getConfig()
     if not self:isDaemonRunningFast() then return self:loadLocalConfig() end
     local cfg, err = self:request("GET", "/config", nil, 0.4)
     if cfg then
-        return cfg, nil
+        return ASRProfiles.migrate(cfg), nil
     end
     return self:loadLocalConfig(), err
 end
@@ -530,12 +531,26 @@ function Backend:testAI()
     return self:request("POST", "/test/ai?async=1", {}, 0.6)
 end
 
-function Backend:simulateKey(button, gesture)
-    return self:request("POST", "/simulate/key?async=1", { button = button, gesture = gesture or "click" }, 0.6)
+-- The LAN worker runs independently of the Bluetooth daemon. Keep a
+-- bounded, separate log even when that daemon has never been started.
+function Backend:logRemoteInput(stage)
+    if not self.data_dir then return end
+    local path = self.data_dir .. "/lan-input.log"
+    local file = io.open(path, (fileSize(path) or 0) > 32768 and "wb" or "ab")
+    if not file then return end
+    file:write(os.date("[LAN] %Y/%m/%d %H:%M:%S "), stage, "\n")
+    file:close()
 end
 
-function Backend:simulateVoice(text)
-    return self:request("POST", "/simulate/voice?async=1", { text = text }, 0.6)
+function Backend:startRemoteInput(options)
+    if not worker_ok then return nil, "KOReader 缺少后台任务支持" end
+    local ok, worker = pcall(function()
+        local env = self.data_dir and ("KREMOTE_DATA_DIR=" .. shellQuote(self.data_dir) .. " ") or ""
+        return Worker.start(env .. "exec sh " .. shellQuote(self.ctl_script) .. " lan-input",
+            json.encode(options), "lan-input", safeJsonDecode, 310)
+    end)
+    if not ok or not worker then return nil, "无法启动远程输入，请检查插件安装" end
+    return worker
 end
 
 function Backend:startAIChat(req_tbl)
@@ -572,7 +587,7 @@ function Backend:getAIStatus()
     return self:request("GET", "/ai/status", nil, 0.35)
 end
 
-function Backend:getLogs()
+function Backend:serviceLogs()
     local data, err = self:request("GET", "/logs", nil, 0.5)
     if data and type(data.lines) == "table" then
         return table.concat(data.lines, "\n")
@@ -587,6 +602,14 @@ function Backend:getLogs()
         end
     end
     return err or "暂无运行日志"
+end
+
+function Backend:getLogs()
+    local main = self:serviceLogs()
+    local lan = self.data_dir and readFile(self.data_dir .. "/lan-input.log")
+    if not lan or lan == "" then return main end
+    if #lan > 4000 then lan = lan:sub(-4000):gsub("^[^\n]*\n","") end
+    return "远程输入诊断\n" .. lan .. "\n其他运行日志\n" .. (main or "")
 end
 
 return Backend

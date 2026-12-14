@@ -61,7 +61,7 @@ func TestTranscribeMultipartAndAuth(t *testing.T) {
 
 	client := NewClient()
 	cfg := Config{
-		Preset:   "openai",
+		Preset:   "custom",
 		Endpoint: srv.URL,
 		APIKey:   "sk-test-123",
 		Model:    "FunAudioLLM/SenseVoiceSmall",

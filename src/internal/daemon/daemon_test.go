@@ -475,22 +475,9 @@ func TestDaemonEndToEndG9N9NToASRToKOReader(t *testing.T) {
 		t.Fatalf("timed out waiting for highlight event after reconnect")
 	}
 	sendATT([]byte{0x1B, 0x15, 0x00, 0x00})
-
-	// Verify Control HTTP API /simulate/voice works too
-	simBody, _ := json.Marshal(map[string]string{"text": "模拟语音测试"})
-	resp, err := http.Post("http://"+d.ControlAddr()+"/simulate/voice", "application/json", bytes.NewReader(simBody))
-	if err != nil || resp.StatusCode != 200 {
-		t.Fatalf("HTTP /simulate/voice failed: err=%v resp=%v", err, resp)
-	}
-	resp.Body.Close()
-
-	select {
-	case txt := <-koVoiceTextCh:
-		if txt != "模拟语音测试" {
-			t.Fatalf("expected simulated voice text, got %q", txt)
-		}
-	case <-ctx.Done():
-		t.Fatalf("timed out waiting for simulated voice text")
+	// Keep diagnostics useful without retaining dictated text.
+	if strings.Contains(strings.Join(d.Logs(), "\n"), "请帮我总结第三章的核心论点") {
+		t.Fatal("transcript written to diagnostic log")
 	}
 }
 
@@ -619,46 +606,5 @@ func TestExternalDataDirMigration(t *testing.T) {
 	}
 	if got := d.GetConfig().DataDir; got != extDir {
 		t.Fatalf("expected UpdateConfig to keep external DataDir %q, got %q", extDir, got)
-	}
-}
-
-func TestVoiceTestSampleRequiresOneMarkerPerGesture(t *testing.T) {
-	root := t.TempDir()
-	dir := filepath.Join(root, "voice-test")
-	if err := os.Mkdir(dir, 0700); err != nil {
-		t.Fatal(err)
-	}
-	for _, kind := range []string{"tap", "hold"} {
-		wav := filepath.Join(dir, kind+".wav")
-		sample := []byte(kind)
-		handsFree := kind == "tap"
-		if err := saveVoiceTestSample(root, handsFree, sample); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := os.Stat(wav); !os.IsNotExist(err) {
-			t.Fatal("captured without opt-in")
-		}
-		if err := os.WriteFile(filepath.Join(dir, kind+".armed"), nil, 0600); err != nil {
-			t.Fatal(err)
-		}
-		if err := saveVoiceTestSample(root, handsFree, sample); err != nil {
-			t.Fatal(err)
-		}
-		if err := saveVoiceTestSample(root, handsFree, []byte("later")); err != nil {
-			t.Fatal(err)
-		}
-		b, err := os.ReadFile(wav)
-		if err != nil || !bytes.Equal(b, sample) {
-			t.Fatalf("saved %q %v", b, err)
-		}
-		if err := os.Remove(wav); err != nil {
-			t.Fatal(err)
-		}
-		if err := saveVoiceTestSample(root, handsFree, sample); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := os.Stat(wav); !os.IsNotExist(err) {
-			t.Fatal("consumed marker re-armed")
-		}
 	}
 }

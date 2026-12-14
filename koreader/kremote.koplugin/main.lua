@@ -17,6 +17,7 @@ local EventServer = require("kremote_lib/event_server")
 local PanelDialog = require("kremote_lib/panel_dialog")
 local UINav = require("kremote_lib/ui_nav")
 local VoiceInject = require("kremote_lib/voice_inject")
+local LanInput = require("kremote_lib/lan_input")
 
 local function registerMenuOrderEntry(module_name)
     local ok, order = pcall(require, module_name)
@@ -59,6 +60,8 @@ local DEFAULT_PREFS = {
     ui_nav_numbers = false,
     no_input_mode = "ai_chat",
     voice_commands = true,
+    lan_input_pin = false,
+    lan_input_confirm = false,
     ai_font_size = 21,
     ai_font_face = "",
     ui_font_face = "",
@@ -163,6 +166,7 @@ function KRemote:init()
     if not self.backend then
         self.backend = Backend:new()
     end
+    LanInput.setup(self)
     AIChat.setup{
         backend = self.backend,
         ensure_wifi = function(fn) return self:ensureWifiReady(fn) end,
@@ -247,6 +251,10 @@ function KRemote:onDispatcherRegisterActions()
             })
         end
     end
+    Dispatcher:registerAction("kremote_lan_input", {
+        category = "none", event = "KRemoteLanInput",
+        title = "KRemote：远程输入当前字段", general = true,
+    })
     Dispatcher:registerAction("kremote_open_panel", {
         category = "none",
         event = "KRemoteOpenPanel",
@@ -454,6 +462,10 @@ function KRemote:stopService(quiet)
     end
 end
 
+function KRemote:onKRemoteLanInput()
+    return LanInput.open()
+end
+
 function KRemote:onKRemoteOpenPanel()
     self:openPanel()
     return true
@@ -535,6 +547,7 @@ end
 
 -- 注意：切换书籍/退出阅读器时会调用 onCloseWidget，此处绝不能停掉后台蓝牙与 EventServer
 function KRemote:onCloseWidget()
+    LanInput.cancel()
     AIChat.close()
     CursorNav.exit(true)
     UINav.clearPointer()
@@ -548,6 +561,7 @@ function KRemote:onCloseWidget()
 end
 
 function KRemote:onSuspend()
+    LanInput.cancel()
     -- Release standby lock during Kindle cover-close / power-button sleep so device suspends cleanly.
     if EventServer.isRunning() then
         self._resume_event_server = true
@@ -563,6 +577,7 @@ function KRemote:onResume()
 end
 
 function KRemote:onExit()
+    LanInput.cancel()
     if self.settings then
         self.settings:flush()
     end

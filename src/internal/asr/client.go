@@ -21,7 +21,7 @@ import (
 	"time"
 )
 
-// Preset identifies a preconfigured OpenAI-compatible ASR endpoint.
+// Preset identifies a preconfigured speech service.
 type Preset struct {
 	ID       string `json:"id"`
 	Name     string `json:"name"`
@@ -29,31 +29,29 @@ type Preset struct {
 	Model    string `json:"model"`
 }
 
+const (
+	tencentSentenceURL = "https://asr.tencentcloudapi.com/"
+	tencentFlashURL    = "https://asr.cloud.tencent.com/asr/flash/v1/"
+	tencentLiveURL     = "wss://asr.cloud.tencent.com/asr/v2/"
+)
+
 var Presets = []Preset{
-	{
-		ID:       "siliconflow",
-		Name:     "硅基流动 SiliconFlow (SenseVoiceSmall)",
-		Endpoint: "https://api.siliconflow.cn/v1/audio/transcriptions",
-		Model:    "FunAudioLLM/SenseVoiceSmall",
-	},
-	{
-		ID:       "groq",
-		Name:     "Groq (Whisper Large v3 Turbo)",
-		Endpoint: "https://api.groq.com/openai/v1/audio/transcriptions",
-		Model:    "whisper-large-v3-turbo",
-	},
-	{
-		ID:       "openai",
-		Name:     "OpenAI (gpt-4o-mini-transcribe)",
-		Endpoint: "https://api.openai.com/v1/audio/transcriptions",
-		Model:    "gpt-4o-mini-transcribe",
-	},
-	{
-		ID:       "custom",
-		Name:     "自定义 / 局域网 Whisper / FunASR",
-		Endpoint: "http://192.168.1.100:8080/v1/audio/transcriptions",
-		Model:    "whisper-1",
-	},
+	{"doubao", "豆包", "wss://openspeech.bytedance.com/api/v3/sauc/bigmodel_async", "volc.seedasr.sauc.duration"},
+	{"qwen", "阿里云百炼", "https://dashscope.aliyuncs.com/api/v1/services/aigc/multimodal-generation/generation", "qwen-audio-3.1-asr-flash"},
+	{"tencent", "腾讯云", tencentSentenceURL, "16k_zh"},
+	{"xfyun", "科大讯飞", "wss://iat-api.xfyun.cn/v2/iat", "iat"},
+	{"siliconflow", "硅基流动", "https://api.siliconflow.cn/v1/audio/transcriptions", "FunAudioLLM/SenseVoiceSmall"},
+	{"custom", "自定义", "", "whisper-1"},
+}
+
+// Model-specific routes and previously saved services stay off the menu.
+var extraRoutes = []Preset{
+	{"qwen_live", "阿里云百炼", "wss://dashscope.aliyuncs.com/api-ws/v1/inference", "qwen-audio-3.1-asr-flash-streaming"},
+	{"qwen3", "阿里云百炼", "https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions", "qwen3-asr-flash"},
+	{"qwen3_live", "阿里云百炼", "wss://dashscope.aliyuncs.com/api-ws/v1/realtime", "qwen3-asr-flash-realtime"},
+	{"paraformer", "阿里云百炼", "wss://dashscope.aliyuncs.com/api-ws/v1/inference", "paraformer-realtime-v2"},
+	{"wechat", "微信智聆（旧版）", "https://api.weixin.qq.com/cgi-bin/media/voice/", ""},
+	{"doubao_file", "豆包文件 2.0（旧版）", "https://openspeech.bytedance.com/api/v3/auc/bigmodel/submit", "volc.seedasr.auc"},
 }
 
 func FindPreset(id string) (Preset, bool) {
@@ -67,17 +65,21 @@ func FindPreset(id string) (Preset, bool) {
 
 // Config configures the speech-to-text HTTP client.
 type Config struct {
-	Preset   string `json:"preset"`
-	Endpoint string `json:"endpoint"`
-	APIKey   string `json:"api_key"`
-	Model    string `json:"model"`
-	Language string `json:"language"`
-	Prompt   string `json:"prompt"`
-	ProxyURL string `json:"proxy_url"`
-	TimeoutS int    `json:"timeout_s"`
+	AppID     string            `json:"app_id"`
+	SecretID  string            `json:"secret_id"`
+	UploadURL string            `json:"upload_url"`
+	Profiles  map[string]Config `json:"profiles,omitempty"`
+	Preset    string            `json:"preset"`
+	Endpoint  string            `json:"endpoint"`
+	APIKey    string            `json:"api_key"`
+	Model     string            `json:"model"`
+	Language  string            `json:"language"`
+	Prompt    string            `json:"prompt"`
+	ProxyURL  string            `json:"proxy_url"`
+	TimeoutS  int               `json:"timeout_s"`
 }
 
-// Client sends WAV audio clips to an OpenAI-compatible transcription API.
+// Client handles file and live speech recognition.
 type Client struct {
 	Logf         func(string, ...any)
 	extraCAPaths []string
@@ -137,7 +139,7 @@ func (c *Client) getTransport(proxyURL string) (*http.Transport, error) {
 		var err error
 		parsedProxy, err = url.Parse(proxyStr)
 		if err != nil {
-			return nil, fmt.Errorf("invalid proxy_url %q: %w", proxyStr, err)
+			return nil, fmt.Errorf("语音代理地址无效")
 		}
 	}
 
@@ -184,15 +186,44 @@ func CleanTranscript(s string) string {
 	return strings.TrimSpace(cleaned)
 }
 
+func findRoute(id string) (Preset, bool) {
+	if p, ok := FindPreset(id); ok {
+		return p, true
+	}
+	for _, route := range extraRoutes {
+		if route.ID == id {
+			return route, true
+		}
+	}
+	return Preset{}, false
+}
+
 func resolveEndpointAndModel(cfg Config) (endpoint, model string) {
 	endpoint = strings.TrimSpace(cfg.Endpoint)
 	model = strings.TrimSpace(cfg.Model)
-	if p, ok := FindPreset(cfg.Preset); ok {
+	if cfg.Preset == "tencent_live" {
+		if endpoint == "" || endpoint == tencentSentenceURL {
+			endpoint = tencentLiveURL
+		}
+		if model == "" {
+			model = "16k_zh"
+		}
+	}
+	if p, ok := findRoute(cfg.Preset); ok {
 		if endpoint == "" {
 			endpoint = p.Endpoint
 		}
 		if model == "" {
 			model = p.Model
+		}
+	}
+	if cfg.Preset == "custom" {
+		if u, err := url.Parse(endpoint); err == nil && u.Host != "" {
+			switch strings.TrimRight(u.Path, "/") {
+			case "", "/v1":
+				u.Path = "/v1/audio/transcriptions"
+			}
+			endpoint = u.String()
 		}
 	}
 	return endpoint, model
@@ -202,6 +233,9 @@ func resolveEndpointAndModel(cfg Config) (endpoint, model string) {
 // is still speaking. When recording finishes, WAV upload reuses the warm connection immediately instead
 // of performing cold DNS/SYN/TLS handshakes amid 2.4 GHz Bluetooth teardown traffic.
 func (c *Client) Warmup(ctx context.Context, cfg Config) {
+	if cfg.Live() || cfg.Preset == "wechat" || cfg.Preset == "doubao_file" {
+		return
+	}
 	endpoint, _ := resolveEndpointAndModel(cfg)
 	if endpoint == "" {
 		return
@@ -237,12 +271,27 @@ func (c *Client) Warmup(ctx context.Context, cfg Config) {
 func (c *Client) Transcribe(ctx context.Context, cfg Config, wavData []byte) (string, error) {
 	endpoint, model := resolveEndpointAndModel(cfg)
 	if endpoint == "" {
-		return "", errors.New("ASR endpoint is empty")
+		return "", errors.New("请在语音识别参数中填写接口 URL")
 	}
 	if len(wavData) == 0 {
 		return "", errors.New("WAV audio data is empty")
 	}
 
+	cfg.Endpoint, cfg.Model = endpoint, model
+	if cfg.Live() {
+		return c.streamWAV(ctx, cfg, normalizeWAV(wavData))
+	}
+	switch cfg.Preset {
+	case "tencent", "tencent_flash", "qwen", "qwen3", "wechat", "doubao_file":
+		return c.transcribeFile(ctx, cfg, normalizeWAV(wavData))
+	case "custom":
+		if model == "" {
+			return "", errors.New("请填写语音模型")
+		}
+	case "", "siliconflow":
+	default:
+		return "", errors.New("未知的语音识别服务")
+	}
 	var body bytes.Buffer
 	writer := multipart.NewWriter(&body)
 
@@ -256,7 +305,7 @@ func (c *Client) Transcribe(ctx context.Context, cfg Config, wavData []byte) (st
 	if model != "" {
 		_ = writer.WriteField("model", model)
 	}
-	isSiliconFlow := strings.EqualFold(cfg.Preset, "siliconflow") || strings.Contains(strings.ToLower(endpoint), "siliconflow")
+	isSiliconFlow := strings.EqualFold(cfg.Preset, "siliconflow")
 	if !isSiliconFlow {
 		if lang := strings.TrimSpace(cfg.Language); lang != "" && !strings.EqualFold(lang, "auto") {
 			_ = writer.WriteField("language", lang)
@@ -283,13 +332,15 @@ func (c *Client) Transcribe(ctx context.Context, cfg Config, wavData []byte) (st
 	if timeout <= 0 {
 		timeout = 18 * time.Second
 	}
-	if adaptive := 15*time.Second + time.Duration(len(payload)/6000)*time.Second; adaptive > timeout {
+	if adaptive := 15*time.Second + time.Duration(len(payload)/6000)*time.Second; cfg.Preset != "custom" && adaptive > timeout {
 		timeout = adaptive
 	}
-	if timeout > 90*time.Second {
+	if cfg.Preset == "custom" {
+		timeout = min(timeout, 150*time.Second)
+	} else if timeout > 90*time.Second {
 		timeout = 90 * time.Second
 	}
-	hc := &http.Client{Transport: tr, Timeout: timeout}
+	hc := &http.Client{Transport: tr, Timeout: timeout, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	for attempt := 1; attempt <= 2; attempt++ {
 		if attempt > 1 {
 			tr.CloseIdleConnections()
@@ -327,7 +378,7 @@ func (c *Client) Transcribe(ctx context.Context, cfg Config, wavData []byte) (st
 		attemptCtx := httptrace.WithClientTrace(ctx, trace)
 		req, rerr := http.NewRequestWithContext(attemptCtx, http.MethodPost, endpoint, bytes.NewReader(payload))
 		if rerr != nil {
-			return "", rerr
+			return "", errors.New("语音接口地址无效")
 		}
 		req.Header.Set("Content-Type", writer.FormDataContentType())
 		if key := strings.TrimSpace(cfg.APIKey); key != "" {
@@ -348,6 +399,13 @@ func (c *Client) Transcribe(ctx context.Context, cfg Config, wavData []byte) (st
 		}
 	}
 	if err != nil {
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
+		var uerr *url.Error
+		if errors.As(err, &uerr) {
+			return "", uerr.Err
+		}
 		return "", err
 	}
 	if resp == nil {
@@ -361,6 +419,9 @@ func (c *Client) Transcribe(ctx context.Context, cfg Config, wavData []byte) (st
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		msg := strings.TrimSpace(string(respBytes))
+		if cfg.APIKey != "" {
+			msg = strings.ReplaceAll(msg, cfg.APIKey, "***")
+		}
 		if len(msg) > 200 {
 			msg = msg[:200] + "..."
 		}
@@ -375,7 +436,11 @@ func (c *Client) Transcribe(ctx context.Context, cfg Config, wavData []byte) (st
 	}
 	if err := json.Unmarshal(respBytes, &parsed); err == nil {
 		if parsed.Error != nil && parsed.Error.Message != "" {
-			return "", fmt.Errorf("ASR API error: %s", parsed.Error.Message)
+			msg := parsed.Error.Message
+			if cfg.APIKey != "" {
+				msg = strings.ReplaceAll(msg, cfg.APIKey, "***")
+			}
+			return "", fmt.Errorf("ASR API error: %s", msg)
 		}
 		if parsed.Text == nil {
 			return "", errors.New("语音识别接口响应缺少 text 字段")
