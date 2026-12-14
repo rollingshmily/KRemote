@@ -893,7 +893,8 @@ panel:paintTo(mock_bb, 0, 0)
 TextWidget.paintTo = orig_text_paint
 cells = collectTapCells(panel)
 check(cells["map_key:ok:long"] and not cells["map_key:down:long"], "only editable long presses expose bindings")
-check(cells["keys_view"] == nil and cells["keys_next"] == nil, "list view removed, keeping only remote diagram view")
+check(cells["keys_view"] == nil and cells["keys_next"] == nil and cells["keys_target_numbers"] == nil,
+    "list view and target-number debug button removed from keys header")
 do
     local joined = table.concat(painted_texts_long, " | ")
     check(not joined:find("上键", 1, true) and not joined:find("下键", 1, true)
@@ -902,9 +903,20 @@ do
         "long-press diagram hides D-pad labels and disabled placeholders")
 end
 cells["remote_key:ok"]:onTapKRemoteCell()
+check_eq(panel.selected_key, "ok", "selected_key highlights active key while picker is open")
 local long_picker = UIManager_obj:getNthTopWidget(1)
 check(long_picker.title:find("OK 键 · 长按", 1, true), "physical target opens correct long press")
-long_picker:close()
+long_picker:onDismissChoice()
+check_eq(panel.selected_key, nil, "cancelling key action picker clears selected_key highlight")
+
+-- D-pad highlight also clears on blank tap or tab switch
+check(panel:onRemoteKey("down") and panel.selected_key == "ok", "D-pad selects first available key in long mode")
+panel:onTapBlank()
+check_eq(panel.selected_key, nil, "tapping blank area clears selected_key highlight")
+check(panel:onRemoteKey("down") and panel.selected_key == "ok", "D-pad selects key again")
+panel:onSwitchTab("devices")
+panel:onSwitchTab("keys")
+check_eq(panel.selected_key, nil, "switching tabs and returning clears selected_key highlight")
 collectTapCells(panel)["map_gesture:click"]:onTapKRemoteCell()
 panel:paintTo(mock_bb, 0, 0)
 cells = collectTapCells(panel)

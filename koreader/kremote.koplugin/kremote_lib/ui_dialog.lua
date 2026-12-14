@@ -923,7 +923,11 @@ function CategoryGrid:activateOption(index)
         return ChoiceDialog.activateOption(self, index)
     end
     self:close()
-    if self.on_unbind and index == #self.options + 1 then self.on_unbind() end
+    if self.on_unbind and index == #self.options + 1 then
+        self.on_unbind()
+    elseif self.on_cancel then
+        self.on_cancel()
+    end
     return true
 end
 

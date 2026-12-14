@@ -279,6 +279,12 @@ function PanelDialog:init()
                     range = self.dimen,
                 },
             },
+            TapBlank = {
+                GestureRange:new{
+                    ges = "tap",
+                    range = self.dimen,
+                },
+            },
         }
     end
 
@@ -860,10 +866,31 @@ function PanelDialog:onShowLogs()
     }
 end
 
+function PanelDialog:clearSelectedKey()
+    if not self.selected_key then
+        return false
+    end
+    self.selected_key = nil
+    self:rebuildLayout()
+    self:refreshScreen("ui", false)
+    return true
+end
+
+function PanelDialog:onTapBlank()
+    if self.closed then
+        return false
+    end
+    if self.selected_key then
+        self:clearSelectedKey()
+    end
+    return true
+end
+
 function PanelDialog:onSwitchTab(next_tab)
     if next_tab == self.active_tab then
         return
     end
+    self.selected_key = nil
     self.active_tab = next_tab
     self:rebuildLayout()
     Refresh.on_tab_switch(self, true)
@@ -884,11 +911,9 @@ function PanelDialog:onPageDelta(delta)
         self.ai_page = np
     elseif self.active_tab == "keys" then
         local gesture = delta > 0 and "long" or "click"
-        if gesture == (self.map_gesture or "click") then return false end
+        if gesture == (self.map_gesture or "click") and not self.selected_key then return false end
         self.map_gesture = gesture
-        if self.selected_key ~= "voice" and not key_entries[(self.selected_key or "") .. ":" .. gesture] then
-            self.selected_key = nil
-        end
+        self.selected_key = nil
         self:rebuildLayout()
         self:refreshScreen("ui", false)
         return true
@@ -1124,7 +1149,10 @@ function PanelDialog:buildHeaderBar(content_w)
         Widgets.pill_button{
             id = "check_update", text = Backend.VERSION .. " · 检查更新",
             size = 11, height = Theme.dp(28), pad_h = Theme.dp(8),
-            callback = function() self:checkUpdate() end,
+            callback = function()
+                self:clearSelectedKey()
+                self:checkUpdate()
+            end,
         },
     }
     local btn_h = Theme.dp(32)
@@ -1137,6 +1165,7 @@ function PanelDialog:buildHeaderBar(content_w)
             height = btn_h,
             pad_h = Theme.dp(10),
             callback = function()
+                self:clearSelectedKey()
                 AIChat.openToolbox()
             end,
         },
@@ -1147,7 +1176,10 @@ function PanelDialog:buildHeaderBar(content_w)
             size = 12,
             height = btn_h,
             pad_h = Theme.dp(10),
-            callback = function() self.plugin:openAppearance() end,
+            callback = function()
+                self:clearSelectedKey()
+                self.plugin:openAppearance()
+            end,
         },
         Widgets.hspace(6),
         Widgets.pill_button{
@@ -1157,6 +1189,7 @@ function PanelDialog:buildHeaderBar(content_w)
             height = btn_h,
             pad_h = Theme.dp(10),
             callback = function()
+                self:clearSelectedKey()
                 self:onShowLogs()
             end,
         },
@@ -1251,6 +1284,7 @@ function PanelDialog:buildHeroCard(card_w, _, pad_v)
         width = btn_w,
         height = btn_h,
         callback = function()
+            self.selected_key = nil
             self:onToggleService()
         end,
     }
@@ -2651,36 +2685,15 @@ end
 -- ---------------------------------------------------------------------------
 function PanelDialog:buildKeysHeader(inner_w)
     local btn_h = Theme.dp(30)
-    local numbered = self.plugin and self.plugin:getPref("ui_nav_numbers") == true
-    local actions = HorizontalGroup:new{
-        align = "center",
-        Widgets.pill_button{
-            id = "keys_target_numbers",
-            text = "目标编号",
-            style = numbered and "solid" or "default",
-            size = 11,
-            height = btn_h,
-            pad_h = Theme.dp(8),
-            callback = function()
-                if self.plugin then self.plugin:setPref("ui_nav_numbers", not numbered) end
-                UINav.setShowTargetNumbers(not numbered)
-                self.feedback_text = numbered and "已关闭目标编号" or "按方向键时显示可选目标的边框和编号"
-                self.feedback_ok = true
-                self:rebuildLayout()
-                self:refreshScreen("ui", false)
-            end,
-        },
-    }
-    local title_max_w = math.max(Theme.dp(80), inner_w - actions:getSize().w - Theme.dp(8))
     local title_lbl = Widgets.capsule_selector{
-        width = math.min(title_max_w, Theme.dp(130)), height = btn_h,
+        width = math.min(inner_w, Theme.dp(130)), height = btn_h,
         items = {{ key = "click", label = "单击" }, { key = "long", label = "长按" }},
         active = self.map_gesture or "click", size = 12, id_prefix = "map_gesture",
         on_select = function(gesture) self:onPageDelta(gesture == "long" and 1 or -1) end,
     }
     return VerticalGroup:new{
         align = "left",
-        Widgets.row_pair(inner_w, title_lbl, actions, "center"),
+        title_lbl,
         Widgets.vspace(8),
         Widgets.hairline(inner_w, Theme.color.hair),
     }
@@ -2688,6 +2701,7 @@ end
 
 function PanelDialog:openKeyActionPicker(entry, cur_action)
     local function bind(action)
+        self.selected_key = nil
         self:saveConfigField(function(c)
             c.key_map = c.key_map or {}
             c.key_map[entry.key] = action ~= "" and action or nil
@@ -2702,6 +2716,7 @@ function PanelDialog:openKeyActionPicker(entry, cur_action)
             options = options,
             cursor_idx = index,
             on_unbind = cur_action and cur_action ~= "" and function() bind("") end or nil,
+            on_cancel = function() self:clearSelectedKey() end,
         }
     end
 
@@ -2805,6 +2820,7 @@ function PanelDialog:buildBottomBar()
             height = btn_h,
             pad_h = pad_h,
             callback = function()
+                self:clearSelectedKey()
                 self:openVoiceTestDialog()
             end,
         },
@@ -2816,6 +2832,10 @@ function PanelDialog:buildBottomBar()
             height = btn_h,
             pad_h = pad_h,
             callback = function()
+                if self.selected_key then
+                    self.selected_key = nil
+                    self:rebuildLayout()
+                end
                 self:refreshScreen("full", false)
             end,
         },
