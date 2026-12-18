@@ -616,13 +616,17 @@ function KRemote:onResume()
     self._suspended = nil
     if not self.backend:isDaemonRunningFast() then return end
     self:startEventServer()
-    if not self.backend:setSuspended(false) then
-        -- The daemon may still be thawing. Never re-arm it after a second suspend.
-        UIManager:scheduleIn(0.5, function()
-            if not self._suspended and EventServer.isRunning() then
-                self.backend:setSuspended(false)
-            end
-        end)
+    if not self.backend:setSuspended(false) and type(UIManager.scheduleIn) == "function" then
+        -- The daemon may still be thawing after deep sleep. Never re-arm it after a second suspend.
+        local function retryResume(allow_second)
+            UIManager:scheduleIn(allow_second and 0.5 or 1.8, function()
+                if self._suspended or not EventServer.isRunning() then return end
+                if not self.backend:setSuspended(false) and allow_second then
+                    retryResume(false)
+                end
+            end)
+        end
+        retryResume(true)
     end
 end
 

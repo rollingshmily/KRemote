@@ -216,6 +216,7 @@ type HCI struct {
 	encMu   sync.Mutex
 	encWait map[uint16]chan uint8
 
+	infoMu    sync.RWMutex
 	localAddr Addr
 	leFeats   uint64
 
@@ -301,7 +302,65 @@ func (h *HCI) Closed() <-chan struct{} {
 }
 
 func (h *HCI) LocalAddr() Addr {
-	return h.localAddr
+	h.infoMu.RLock()
+	addr := h.localAddr
+	h.infoMu.RUnlock()
+	return addr
+}
+
+func (h *HCI) dropLink(handle uint16, cause error) {
+	h.aclMu.Lock()
+	inflight := h.inFlight[handle]
+	delete(h.inFlight, handle)
+	delete(h.reasm, handle)
+	sem := h.aclSem
+	for i := 0; i < inflight; i++ {
+		select {
+		case sem <- struct{}{}:
+		default:
+		}
+	}
+	h.aclMu.Unlock()
+
+	h.connMu.Lock()
+	link := h.links[handle]
+	delete(h.links, handle)
+	h.connMu.Unlock()
+	if link != nil {
+		link.markClosed(cause)
+	}
+
+	h.encMu.Lock()
+	if ch, ok := h.encWait[handle]; ok {
+		delete(h.encWait, handle)
+		close(ch)
+	}
+	h.encMu.Unlock()
+}
+
+func (h *HCI) resetHostLinks(cause error) {
+	h.connMu.Lock()
+	stale := make([]*Link, 0, len(h.links))
+	for _, link := range h.links {
+		stale = append(stale, link)
+	}
+	h.links = make(map[uint16]*Link)
+	h.connMu.Unlock()
+	for _, link := range stale {
+		link.markClosed(cause)
+	}
+
+	h.aclMu.Lock()
+	h.inFlight = make(map[uint16]int)
+	h.reasm = make(map[uint16]*l2capReassembly)
+	h.aclMu.Unlock()
+
+	h.encMu.Lock()
+	for handle, ch := range h.encWait {
+		delete(h.encWait, handle)
+		close(ch)
+	}
+	h.encMu.Unlock()
 }
 
 func (h *HCI) GetLink(handle uint16) *Link {
@@ -315,6 +374,7 @@ func (h *HCI) Init(ctx context.Context) error {
 	if _, err := h.sendCmd(ctx, ocReset, nil); err != nil {
 		return err
 	}
+	h.resetHostLinks(errors.New("HCI controller reset"))
 	// Allow controller brief time to settle after HCI Reset.
 	select {
 	case <-ctx.Done():
@@ -332,8 +392,14 @@ func (h *HCI) Init(ctx context.Context) error {
 		h.logf("[HCI] LESetEventMask warning: %v", err)
 	}
 
+	var localAddr Addr
 	if res, err := h.sendCmd(ctx, ocReadBDAddr, nil); err == nil && len(res.params) >= 7 {
-		h.localAddr = AddrFromLE(res.params[1:7])
+		localAddr = AddrFromLE(res.params[1:7])
+		h.infoMu.Lock()
+		h.localAddr = localAddr
+		h.infoMu.Unlock()
+	} else {
+		localAddr = h.LocalAddr()
 	}
 
 	brMTU, brCount := 0, 0
@@ -353,10 +419,16 @@ func (h *HCI) Init(ctx context.Context) error {
 	}
 
 	if res, err := h.sendCmd(ctx, ocLEReadLocalSupportedFeatures, nil); err == nil && len(res.params) >= 9 {
-		h.leFeats = binary.LittleEndian.Uint64(res.params[1:9])
+		feats := binary.LittleEndian.Uint64(res.params[1:9])
+		h.infoMu.Lock()
+		h.leFeats = feats
+		h.infoMu.Unlock()
 	}
 
-	h.logf("[HCI] Initialized addr=%s aclMTU=%d", h.localAddr.String(), h.aclMTU)
+	h.aclMu.Lock()
+	mtu := h.aclMTU
+	h.aclMu.Unlock()
+	h.logf("[HCI] Initialized addr=%s aclMTU=%d", localAddr.String(), mtu)
 	return nil
 }
 
@@ -615,6 +687,11 @@ func (h *HCI) Disconnect(ctx context.Context, handle uint16, reason uint8) error
 	binary.LittleEndian.PutUint16(params[0:2], handle)
 	params[2] = reason
 	_, err := h.sendCmd(ctx, ocDisconnect, params)
+	var hciErr *HCIError
+	if errors.As(err, &hciErr) && (hciErr.Status == 0x02 || hciErr.Status == 0x0C) {
+		// Controller already dropped this connection (e.g. reset during sleep); evict stale host link immediately.
+		h.dropLink(handle, fmt.Errorf("disconnected (stale handle 0x%04X: %s)", handle, hciErrorName(hciErr.Status)))
+	}
 	return err
 }
 
@@ -809,33 +886,7 @@ func (h *HCI) handleEvent(code uint8, params []byte) {
 		if status != 0 {
 			return
 		}
-		h.aclMu.Lock()
-		inflight := h.inFlight[handle]
-		delete(h.inFlight, handle)
-		delete(h.reasm, handle)
-		sem := h.aclSem
-		for i := 0; i < inflight; i++ {
-			select {
-			case sem <- struct{}{}:
-			default:
-			}
-		}
-		h.aclMu.Unlock()
-
-		h.connMu.Lock()
-		link := h.links[handle]
-		delete(h.links, handle)
-		h.connMu.Unlock()
-		if link != nil {
-			link.markClosed(fmt.Errorf("disconnected (reason 0x%02X: %s)", reason, hciErrorName(reason)))
-		}
-
-		h.encMu.Lock()
-		if ch, ok := h.encWait[handle]; ok {
-			delete(h.encWait, handle)
-			close(ch)
-		}
-		h.encMu.Unlock()
+		h.dropLink(handle, fmt.Errorf("disconnected (reason 0x%02X: %s)", reason, hciErrorName(reason)))
 
 	case evtEncryptionChange:
 		if len(params) < 4 {
@@ -1228,6 +1279,19 @@ func (l *Link) CloseErr() error {
 
 func (l *Link) Disconnect(ctx context.Context) error {
 	return l.hci.Disconnect(ctx, l.Handle, 0x13)
+}
+
+// ForceClose drops the host-side link immediately when the underlying controller
+// stopped responding or already reset across system sleep.
+func (l *Link) ForceClose(err error) {
+	if err == nil {
+		err = errors.New("link force-closed")
+	}
+	if l.hci != nil {
+		l.hci.dropLink(l.Handle, err)
+		return
+	}
+	l.markClosed(err)
 }
 
 func (l *Link) markClosed(err error) {

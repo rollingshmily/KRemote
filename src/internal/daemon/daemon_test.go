@@ -775,3 +775,348 @@ func TestDaemonRecoversFromClosedHCITransportAfterDeepSleep(t *testing.T) {
 		t.Fatalf("expected HCI transport re-initialized after wake, btReady=%v opens=%d", d.Status().BTReady, opens.Load())
 	}
 }
+
+func TestDaemonRecoversZombieActiveLinkAcrossDeepSleepWithoutTransportEOF(t *testing.T) {
+	// Reproduces real Kindle PW6 /dev/stpbt behavior across 1h+ STR/S2H sleep:
+	// 1. User locks screen while reading with an active remote link.
+	// 2. MediaTek /dev/stpbt neither emits EOF/POLLHUP nor delivers HCI Disconnection Complete (0x05)
+	//    after CONSYS BT sub-core suspends/resets.
+	// 3. Unlocking must evict any zombie activeLink, reopen /dev/stpbt, re-init HCI, and auto-reconnect.
+	koLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer koLn.Close()
+
+	koEventCh := make(chan string, 16)
+	go func() {
+		for {
+			conn, err := koLn.Accept()
+			if err != nil {
+				return
+			}
+			go func(c net.Conn) {
+				defer c.Close()
+				br := bufio.NewReader(c)
+				reqLine, err := br.ReadString('\n')
+				if err != nil {
+					return
+				}
+				for {
+					line, err := br.ReadString('\n')
+					if err != nil || line == "\r\n" || line == "\n" {
+						break
+					}
+				}
+				parts := strings.Fields(reqLine)
+				if len(parts) >= 2 && strings.HasPrefix(parts[1], "/koreader/event/") {
+					koEventCh <- strings.TrimPrefix(parts[1], "/koreader/event/")
+				}
+				_, _ = c.Write([]byte("HTTP/1.0 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nOK"))
+			}(conn)
+		}
+	}()
+
+	peerAddr, _ := ble.ParseAddr("4C:CC:52:03:1A:26")
+	localAddr, _ := ble.ParseAddr("00:00:46:67:61:01")
+	var preq, pres [7]byte
+	var sr [16]byte
+	_, _ = rand.Read(sr[:])
+
+	type mockCtrl struct {
+		host   ble.Transport
+		ctrl   ble.Transport
+		frozen atomic.Bool
+		closed atomic.Bool
+	}
+
+	newMockCtrl := func() *mockCtrl {
+		hostTr, ctrlTr := ble.MemoryTransportPair()
+		mc := &mockCtrl{
+			host: &closeTrackingTransport{Transport: hostTr, onClose: func() { _ = ctrlTr.Close() }},
+			ctrl: ctrlTr,
+		}
+		origClose := mc.host
+		mc.host = &closeTrackingTransport{
+			Transport: origClose,
+			onClose:   func() { mc.closed.Store(true) },
+		}
+
+		sendACL := func(cid uint16, sdu []byte) {
+			pkt := make([]byte, 9+len(sdu))
+			pkt[0] = 0x02
+			binary.LittleEndian.PutUint16(pkt[1:3], 0x0200|(0x02<<12))
+			binary.LittleEndian.PutUint16(pkt[3:5], uint16(4+len(sdu)))
+			binary.LittleEndian.PutUint16(pkt[5:7], uint16(len(sdu)))
+			binary.LittleEndian.PutUint16(pkt[7:9], cid)
+			copy(pkt[9:], sdu)
+			_, _ = ctrlTr.Write(pkt)
+		}
+		sendATT := func(sdu []byte) { sendACL(0x0004, sdu) }
+
+		go func() {
+			buf := make([]byte, 2048)
+			for {
+				n, err := ctrlTr.Read(buf)
+				if err != nil || n == 0 {
+					return
+				}
+				if mc.frozen.Load() {
+					// Simulate CONSYS BT sub-core silently unresponsive after deep sleep (no EOF, no events).
+					continue
+				}
+				pkt := buf[:n]
+				switch pkt[0] {
+				case 0x01:
+					opcode := binary.LittleEndian.Uint16(pkt[1:3])
+					sendCC := func(extra ...byte) {
+						out := make([]byte, 6+len(extra))
+						out[0] = 0x04
+						out[1] = 0x0E
+						out[2] = byte(3 + len(extra))
+						out[3] = 1
+						binary.LittleEndian.PutUint16(out[4:6], opcode)
+						copy(out[6:], extra)
+						_, _ = ctrlTr.Write(out)
+					}
+					switch opcode {
+					case 0x0C03, 0x0C01, 0x2001, 0x200B, 0x200E:
+						sendCC(0x00)
+					case 0x1009:
+						le := localAddr.LEBytes()
+						sendCC(0x00, le[0], le[1], le[2], le[3], le[4], le[5])
+					case 0x1005:
+						sendCC(0x00, 0x00, 0x04, 0x40, 0x04, 0x00, 0x04, 0x00)
+					case 0x2002:
+						sendCC(0x00, 0xFB, 0x00, 0x04)
+					case 0x2003:
+						sendCC(0x00, 0x21, 0, 0, 0, 0, 0, 0, 0)
+					case 0x200C:
+						sendCC(0x00)
+						if len(pkt) >= 5 && pkt[4] == 0x01 {
+							ad := []byte{0x0B, 0x09, 'C', 'h', 'r', 'o', 'm', 'e', 'c', 'a', 's', 't', 0x03, 0x03, 0x12, 0x18}
+							le := peerAddr.LEBytes()
+							ev := make([]byte, 15+len(ad))
+							ev[0] = 0x04
+							ev[1] = 0x3E
+							ev[2] = byte(12 + len(ad))
+							ev[3] = 0x02
+							ev[4] = 1
+							copy(ev[7:13], le[:])
+							ev[13] = byte(len(ad))
+							copy(ev[14:], ad)
+							ev[14+len(ad)] = 0xD2
+							_, _ = ctrlTr.Write(ev)
+						}
+					case 0x200D:
+						_, _ = ctrlTr.Write([]byte{0x04, 0x0F, 4, 0, 1, pkt[1], pkt[2]})
+						le := peerAddr.LEBytes()
+						_, _ = ctrlTr.Write([]byte{
+							0x04, 0x3E, 19, 0x01, 0x00, 0x00, 0x02, 0x00, 0x00,
+							le[0], le[1], le[2], le[3], le[4], le[5], 0x09, 0, 0, 0, 0xF4, 0x01, 0,
+						})
+					case 0x2019:
+						_, _ = ctrlTr.Write([]byte{0x04, 0x0F, 4, 0, 1, pkt[1], pkt[2]})
+						_, _ = ctrlTr.Write([]byte{0x04, 0x08, 4, 0x00, 0x00, 0x02, 0x01})
+					case 0x0406:
+						_, _ = ctrlTr.Write([]byte{0x04, 0x0F, 4, 0, 1, pkt[1], pkt[2]})
+						_, _ = ctrlTr.Write([]byte{0x04, 0x05, 4, 0x00, 0x00, 0x02, 0x16})
+					}
+				case 0x02:
+					if len(pkt) < 9 {
+						continue
+					}
+					_, _ = ctrlTr.Write([]byte{0x04, 0x13, 5, 1, 0x00, 0x02, 0x01, 0x00})
+					cid := binary.LittleEndian.Uint16(pkt[7:9])
+					sdu := pkt[9:]
+					switch cid {
+					case 0x0006:
+						switch sdu[0] {
+						case 0x01:
+							copy(preq[:], sdu[:7])
+							pres = [7]byte{0x02, 0x03, 0x00, 0x01, 16, 0x00, 0x01}
+							sendACL(0x0006, pres[:])
+						case 0x03:
+							sconf := legacyC1(sr, preq, pres, 0, localAddr, 0, peerAddr)
+							sendACL(0x0006, append([]byte{0x03}, revBytes(sconf[:])...))
+						case 0x04:
+							sendACL(0x0006, append([]byte{0x04}, revBytes(sr[:])...))
+							encInfo := make([]byte, 17)
+							encInfo[0] = 0x06
+							copy(encInfo[1:17], []byte{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16})
+							sendACL(0x0006, encInfo)
+							sendACL(0x0006, []byte{0x07, 0xD0, 0x60, 0, 0, 0, 0, 0, 0, 0, 0})
+						}
+					case 0x0004:
+						switch sdu[0] {
+						case 0x02:
+							sendATT([]byte{0x03, 247, 0})
+						case 0x10:
+							if binary.LittleEndian.Uint16(sdu[1:3]) == 0x0001 {
+								sendATT([]byte{0x11, 6, 0x10, 0x00, 0x1F, 0x00, 0x12, 0x18})
+							} else {
+								sendATT([]byte{0x01, 0x10, sdu[1], sdu[2], 0x0A})
+							}
+						case 0x08:
+							if binary.LittleEndian.Uint16(sdu[1:3]) == 0x0010 {
+								sendATT([]byte{
+									0x09, 7,
+									0x11, 0x00, 0x02, 0x12, 0x00, 0x4B, 0x2A,
+									0x14, 0x00, 0x12, 0x15, 0x00, 0x4D, 0x2A,
+								})
+							} else {
+								sendATT([]byte{0x01, 0x08, sdu[1], sdu[2], 0x0A})
+							}
+						case 0x04:
+							if binary.LittleEndian.Uint16(sdu[1:3]) == 0x0016 {
+								sendATT([]byte{0x05, 1, 0x16, 0x00, 0x02, 0x29, 0x17, 0x00, 0x08, 0x29})
+							} else {
+								sendATT([]byte{0x01, 0x04, sdu[1], sdu[2], 0x0A})
+							}
+						case 0x0A:
+							h := binary.LittleEndian.Uint16(sdu[1:3])
+							switch h {
+							case 0x0017:
+								sendATT([]byte{0x0B, 0x01, 0x01})
+							case 0x0012:
+								sendATT(append([]byte{0x0B}, g9n9n.IndexedConsumerDescriptor...))
+							default:
+								sendATT([]byte{0x0B})
+							}
+						case 0x12:
+							sendATT([]byte{0x13})
+						}
+					}
+				}
+			}
+		}()
+		return mc
+	}
+
+	ctrls := []*mockCtrl{newMockCtrl(), newMockCtrl(), newMockCtrl()}
+	defer func() {
+		for _, c := range ctrls {
+			_ = c.host.Close()
+			_ = c.ctrl.Close()
+		}
+	}()
+
+	var openIdx atomic.Int32
+	var sleptNs atomic.Int64
+	tmpDir := t.TempDir()
+	cfgPath := filepath.Join(tmpDir, "config.json")
+	cfg := DefaultConfig(tmpDir)
+	cfg.ControlListen = "127.0.0.1:0"
+	cfg.KOReaderAddr = koLn.Addr().String()
+
+	d := NewDaemon("test", cfgPath, cfg)
+	d.SleepClock = func() time.Duration { return time.Duration(sleptNs.Load()) }
+	d.OpenTransport = func(context.Context, string, func(string, ...any)) (ble.Transport, error) {
+		idx := int(openIdx.Add(1)) - 1
+		if idx >= len(ctrls) {
+			idx = len(ctrls) - 1
+		}
+		return ctrls[idx].host, nil
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+	defer cancel()
+	if err := d.Start(ctx); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	defer d.Stop(context.Background())
+
+	if err := d.PairDevice(ctx, peerAddr.String(), 0, "Chromecast Remote"); err != nil {
+		t.Fatalf("PairDevice: %v", err)
+	}
+	if !d.Status().Connected {
+		t.Fatal("expected initial remote Connected=true")
+	}
+
+	postPower := func(path string) {
+		t.Helper()
+		res, err := http.Post("http://"+d.ControlAddr()+path, "application/json", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res.Body.Close()
+		if res.StatusCode != 200 {
+			t.Fatalf("POST %s status=%d", path, res.StatusCode)
+		}
+	}
+
+	waitConnected := func(want bool, label string) {
+		t.Helper()
+		deadline := time.Now().Add(3 * time.Second)
+		for time.Now().Before(deadline) {
+			if d.Status().Connected == want {
+				return
+			}
+			time.Sleep(15 * time.Millisecond)
+		}
+		t.Fatalf("%s: timed out waiting for Connected=%v (got %+v)\nlogs:\n%s", label, want, d.Status(), strings.Join(d.Logs(), "\n"))
+	}
+
+	injectRightClick := func(mc *mockCtrl, label string) {
+		t.Helper()
+		pushATT := func(sdu []byte) {
+			pkt := make([]byte, 9+len(sdu))
+			pkt[0] = 0x02
+			binary.LittleEndian.PutUint16(pkt[1:3], 0x0200|(0x02<<12))
+			binary.LittleEndian.PutUint16(pkt[3:5], uint16(4+len(sdu)))
+			binary.LittleEndian.PutUint16(pkt[5:7], uint16(len(sdu)))
+			binary.LittleEndian.PutUint16(pkt[7:9], 0x0004)
+			copy(pkt[9:], sdu)
+			_, _ = mc.ctrl.Write(pkt)
+		}
+		// Index 6 in G9N9N IndexedConsumerDescriptor -> BtnRight -> GotoViewRel/1
+		pushATT([]byte{0x1B, 0x15, 0x00, 0x06})
+		pushATT([]byte{0x1B, 0x15, 0x00, 0x00})
+		select {
+		case ev := <-koEventCh:
+			if !strings.HasPrefix(ev, "GotoViewRel/1") {
+				t.Fatalf("%s: expected GotoViewRel/1, got %q", label, ev)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatalf("%s: timed out waiting for remote key delivery after wake", label)
+		}
+	}
+
+	// Case A: Normal lockscreen (/suspend) -> 81m deep sleep (transport stays open, frozen) -> unlock (/resume)
+	postPower("/suspend")
+	waitConnected(false, "active link released on suspend")
+	ctrls[0].frozen.Store(true)
+	sleptNs.Add(int64(4874 * time.Second))
+
+	postPower("/resume")
+	waitConnected(true, "auto-reconnect after /suspend + deep sleep + /resume")
+	if !ctrls[0].closed.Load() || openIdx.Load() != 2 {
+		t.Fatalf("expected stale pre-sleep transport closed and reopened once: closed0=%v openIdx=%d", ctrls[0].closed.Load(), openIdx.Load())
+	}
+	injectRightClick(ctrls[1], "post-wake key press (Case A)")
+
+	// Case B: Kernel freezes BEFORE /suspend arrives (zombie activeLink + frozen open transport, no 0x05 event),
+	// followed by duplicate /resume calls from multiple KOReader widget instances on unlock.
+	ctrls[1].frozen.Store(true)
+	sleptNs.Add(int64(3800 * time.Second))
+	postPower("/resume")
+	postPower("/resume") // back-to-back duplicate /resume must be idempotent
+	waitConnected(true, "auto-reconnect from zombie activeLink when /suspend was missed")
+	if !ctrls[1].closed.Load() || openIdx.Load() != 3 {
+		t.Fatalf("expected zombie transport closed and reopened to ctrl[2]: closed1=%v openIdx=%d", ctrls[1].closed.Load(), openIdx.Load())
+	}
+	injectRightClick(ctrls[2], "post-wake key press (Case B)")
+}
+
+type closeTrackingTransport struct {
+	ble.Transport
+	once    atomic.Bool
+	onClose func()
+}
+
+func (c *closeTrackingTransport) Close() error {
+	if c.once.CompareAndSwap(false, true) && c.onClose != nil {
+		c.onClose()
+	}
+	return c.Transport.Close()
+}

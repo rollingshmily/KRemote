@@ -23,7 +23,7 @@ local worker_ok, Worker = pcall(require, "kremote_lib/reading_worker")
 local Backend = {}
 Backend.__index = Backend
 
-Backend.VERSION = "v1.0.2"
+Backend.VERSION = "v1.0.3"
 Backend.API_BASE = "http://127.0.0.1:8765"
 Backend.DEFAULT_PID_FILE = "/tmp/kremote_run/kremote.pid"
 
@@ -413,7 +413,7 @@ function Backend:getStatus()
 end
 
 function Backend:setSuspended(sleep)
-    local result = self:request("POST", sleep and "/suspend" or "/resume", nil, 0.1)
+    local result = self:request("POST", sleep and "/suspend" or "/resume", nil, 0.25)
     return result and result.ok == true
 end
 

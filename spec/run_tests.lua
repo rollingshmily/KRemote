@@ -1072,6 +1072,35 @@ do
     plugin:onResume()
     check(not events.isRunning() and #signals == 3, "resume cannot restart a stopped service")
     mock_backend.isDaemonRunningFast = running
+
+    -- Thawing daemon after deep sleep: retries twice (0.5s then 1.8s), and aborts if re-suspended.
+    _G.__scheduled = {}
+    local wake_attempts = 0
+    mock_backend.setSuspended = function(_, sleep)
+        if sleep then return true end
+        wake_attempts = wake_attempts + 1
+        return wake_attempts >= 3
+    end
+    plugin:onResume()
+    check_eq(wake_attempts, 1, "initial resume attempt on thaw")
+    check_eq(#_G.__scheduled, 1, "first retry scheduled at 0.5s")
+    local r1 = table.remove(_G.__scheduled, 1)
+    r1()
+    check_eq(wake_attempts, 2, "0.5s retry executed")
+    check_eq(#_G.__scheduled, 1, "second retry scheduled at 1.8s")
+    local r2 = table.remove(_G.__scheduled, 1)
+    r2()
+    check_eq(wake_attempts, 3, "1.8s fallback retry succeeded")
+    check_eq(#_G.__scheduled, 0, "no further retry after success")
+
+    wake_attempts = 0
+    plugin:onResume()
+    check_eq(#_G.__scheduled, 1, "retry armed before immediate re-suspend")
+    plugin:onSuspend()
+    local stale_retry = table.remove(_G.__scheduled, 1)
+    stale_retry()
+    check_eq(wake_attempts, 1, "stale retry must not wake daemon after a new suspend")
+
     mock_backend.setSuspended = nil
     plugin:startEventServer()
 end

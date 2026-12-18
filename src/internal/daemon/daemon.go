@@ -223,6 +223,7 @@ type Daemon struct {
 	ConfigPath string
 
 	OpenTransport func(ctx context.Context, devicePath string, logf func(string, ...any)) (ble.Transport, error)
+	SleepClock    func() time.Duration
 	ASRClient     *asr.Client
 	LLMClient     *llm.Client
 
@@ -270,9 +271,13 @@ type Daemon struct {
 	taskMessage    string
 	taskOK         *bool
 	scanResults    []ScanCandidate
-	manualHold     bool
-	suspended      bool
-	autoCancel     context.CancelFunc
+	manualHold       bool
+	suspended        bool
+	powerSeq         uint64
+	hciSleepBase     time.Duration
+	needsHCIRecovery bool
+	lastResumeAt     time.Time
+	autoCancel       context.CancelFunc
 	scanning       bool
 	reconnStarted  bool
 	stopReconnCh   chan struct{}
@@ -283,13 +288,14 @@ type Daemon struct {
 
 func NewDaemon(version, configPath string, cfg Config) *Daemon {
 	if version == "" {
-		version = "v1.0.2"
+		version = "v1.0.3"
 	}
 	cfg = cfg.WithDefaults(filepath.Dir(configPath))
 	logPath, mirrorPath := resolveLogPaths(cfg.DataDir)
 	d := &Daemon{
 		Version:      version,
 		ConfigPath:   configPath,
+		SleepClock:   defaultSystemSleepDuration,
 		ASRClient:    asr.NewClient(),
 		LLMClient:    llm.NewClient(),
 		aiStatus:     AIStatusSnapshot{State: "idle"},
@@ -471,9 +477,41 @@ func (d *Daemon) initBluetooth(ctx context.Context) error {
 	d.stateMu.Lock()
 	d.hci = hci
 	d.btReady = true
+	d.hciSleepBase = d.systemSleepDuration()
+	d.needsHCIRecovery = false
 	d.stateMu.Unlock()
 	go d.watchHCI(hci)
 	return nil
+}
+
+func (d *Daemon) systemSleepDuration() time.Duration {
+	if d.SleepClock != nil {
+		return d.SleepClock()
+	}
+	return 0
+}
+
+const kernelDeepSleepThreshold = 3 * time.Second
+
+func (d *Daemon) hasKernelSleptLocked() bool {
+	if d.hci == nil {
+		return false
+	}
+	cur := d.systemSleepDuration()
+	return cur-d.hciSleepBase >= kernelDeepSleepThreshold
+}
+
+func (d *Daemon) closeCurrentHCI(hci *ble.HCI) {
+	d.stateMu.Lock()
+	if d.hci == hci {
+		d.hci = nil
+		d.btReady = false
+		d.needsHCIRecovery = false
+	}
+	d.stateMu.Unlock()
+	if hci != nil {
+		_ = hci.Close()
+	}
 }
 
 func (d *Daemon) watchHCI(hci *ble.HCI) {
@@ -502,16 +540,44 @@ func (d *Daemon) watchHCI(hci *ble.HCI) {
 func (d *Daemon) ensureHCI(ctx context.Context) (*ble.HCI, error) {
 	d.stateMu.Lock()
 	hci := d.hci
+	needRecovery := d.needsHCIRecovery
+	kernelSlept := d.hasKernelSleptLocked()
 	if hci != nil {
 		select {
 		case <-hci.Closed():
 			d.hci = nil
 			d.btReady = false
+			d.needsHCIRecovery = false
 			hci = nil
 		default:
 		}
 	}
 	d.stateMu.Unlock()
+
+	if hci != nil && (needRecovery || kernelSlept) {
+		if kernelSlept {
+			d.logger.Logf("[BT] Kernel sleep detected; reopening Bluetooth controller transport")
+			d.closeCurrentHCI(hci)
+			hci = nil
+		} else {
+			probeCtx, cancel := context.WithTimeout(ctx, 1200*time.Millisecond)
+			err := hci.Init(probeCtx)
+			cancel()
+			if err == nil {
+				d.stateMu.Lock()
+				if d.hci == hci {
+					d.needsHCIRecovery = false
+					d.hciSleepBase = d.systemSleepDuration()
+				}
+				d.stateMu.Unlock()
+				return hci, nil
+			}
+			d.logger.Logf("[BT] Post-resume controller reset failed (%v); reopening transport", err)
+			d.closeCurrentHCI(hci)
+			hci = nil
+		}
+	}
+
 	if hci != nil {
 		return hci, nil
 	}
@@ -531,7 +597,14 @@ func (d *Daemon) ensureHCI(ctx context.Context) (*ble.HCI, error) {
 func (d *Daemon) Stop(ctx context.Context) {
 	d.closeOnce.Do(func() {
 		close(d.stopReconnCh)
-		d.setSuspended(true)
+		d.stateMu.Lock()
+		d.suspended = true
+		d.powerSeq++
+		cancel := d.autoCancel
+		d.stateMu.Unlock()
+		if cancel != nil {
+			cancel()
+		}
 		d.DisconnectActive(ctx, true)
 		d.gestures.Reset()
 
@@ -629,7 +702,8 @@ func (d *Daemon) setLastError(msg string) {
 func (d *Daemon) Status() RuntimeStatus {
 	cfg := d.GetConfig()
 	d.stateMu.Lock()
-	defer d.stateMu.Unlock()
+	autoRecoverSleep := !d.suspended && !d.needsHCIRecovery && d.hasKernelSleptLocked()
+	staleAcrossSleep := d.activeLink != nil && (d.needsHCIRecovery || d.hasKernelSleptLocked())
 
 	scanCopy := make([]ScanCandidate, len(d.scanResults))
 	copy(scanCopy, d.scanResults)
@@ -643,7 +717,7 @@ func (d *Daemon) Status() RuntimeStatus {
 		Version:            d.Version,
 		BTReady:            d.btReady,
 		Suspended:          d.suspended,
-		Connected:          d.activeLink != nil,
+		Connected:          d.activeLink != nil && !staleAcrossSleep,
 		DeviceAddress:      d.activeAddr,
 		DeviceName:         d.activeName,
 		DeviceManufacturer: d.activeMfg,
@@ -657,7 +731,7 @@ func (d *Daemon) Status() RuntimeStatus {
 		RemoteSummary:      d.activeProfile.Summary,
 		HandsFreeSupported: d.activeProfile.HandsFreeSupported,
 		BatteryLevel:       d.batteryLevel,
-		VoiceReady:         d.voiceReady,
+		VoiceReady:         d.voiceReady && !staleAcrossSleep,
 		VoiceState:         d.voiceState,
 		LastTranscript:     d.lastTranscript,
 		LastASRMs:          d.lastASRMs,
@@ -674,10 +748,14 @@ func (d *Daemon) Status() RuntimeStatus {
 	if d.hci != nil {
 		st.LocalBTAddr = d.hci.LocalAddr().String()
 	}
-	if d.activeATVV != nil {
+	if d.activeATVV != nil && !staleAcrossSleep {
 		if caps, ok := d.activeATVV.Capabilities(); ok {
 			st.ATVV = &caps
 		}
+	}
+	d.stateMu.Unlock()
+	if autoRecoverSleep {
+		go d.Resume()
 	}
 	return st
 }
@@ -1524,33 +1602,40 @@ func (d *Daemon) setupLinkSession(ctx context.Context, link *ble.Link, smp *ble.
 			atvvSess.Shutdown()
 		}
 		d.gestures.Reset()
-		wasActive := false
-		d.stateMu.Lock()
-		if d.activeLink == link {
-			wasActive = true
-			d.activeLink = nil
-			d.activeGATT = nil
-			d.activeATVV = nil
-			d.activeParser = nil
-			d.activeMfg = ""
-			d.activeModel = ""
-			d.activeFW = ""
-			d.activeHW = ""
-			d.activePnPID = ""
-			d.activeHIDVer = ""
-			d.activeProfile = g9n9n.RemoteHardwareProfile{}
-			d.voiceReady = false
-			d.voiceState = "idle"
-			d.batteryLevel = -1
-		}
-		d.stateMu.Unlock()
-		if wasActive {
-			d.notifyBTState(false, addrStr, devName)
-		}
+		d.clearActiveSession(link)
 		d.wakeReconnect()
 	}()
 
 	return nil
+}
+
+func (d *Daemon) clearActiveSession(link *ble.Link) {
+	var addr, name string
+	wasActive := false
+	d.stateMu.Lock()
+	if link != nil && d.activeLink == link {
+		wasActive = true
+		addr = d.activeAddr
+		name = d.activeName
+		d.activeLink = nil
+		d.activeGATT = nil
+		d.activeATVV = nil
+		d.activeParser = nil
+		d.activeMfg = ""
+		d.activeModel = ""
+		d.activeFW = ""
+		d.activeHW = ""
+		d.activePnPID = ""
+		d.activeHIDVer = ""
+		d.activeProfile = g9n9n.RemoteHardwareProfile{}
+		d.voiceReady = false
+		d.voiceState = "idle"
+		d.batteryLevel = -1
+	}
+	d.stateMu.Unlock()
+	if wasActive {
+		d.notifyBTState(false, addr, name)
+	}
 }
 
 func (d *Daemon) notifyBTState(connected bool, addr, name string) {
@@ -1710,6 +1795,12 @@ func (d *Daemon) disconnectActiveLocked(ctx context.Context, manual bool) {
 			case <-time.After(1 * time.Second):
 			}
 		}
+		select {
+		case <-link.Closed():
+		default:
+			link.ForceClose(errors.New("disconnected locally"))
+		}
+		d.clearActiveSession(link)
 	}
 }
 
@@ -1761,26 +1852,140 @@ func (d *Daemon) wakeReconnect() {
 	}
 }
 
-// Suspension is transient and independent of a user-requested disconnect.
-// Cancel only background initiation, never a manual pairing or an active link.
 func (d *Daemon) setSuspended(sleep bool) {
+	if sleep {
+		d.Suspend()
+	} else {
+		d.Resume()
+	}
+}
+
+// Suspend pauses background initiation and asynchronously disconnects any active
+// BLE session so the remote enters standby and no zombie link survives deep sleep.
+// User-initiated manualHold state is preserved across suspend/resume.
+func (d *Daemon) Suspend() {
 	d.stateMu.Lock()
-	changed := d.suspended != sleep
-	d.suspended = sleep
+	already := d.suspended
+	d.suspended = true
 	cancel := d.autoCancel
-	needReinit := !sleep && d.reconnStarted && d.hci == nil
+	if already {
+		d.stateMu.Unlock()
+		if cancel != nil {
+			cancel()
+		}
+		return
+	}
+	d.powerSeq++
+	seq := d.powerSeq
+	hasLink := d.activeLink != nil
 	d.stateMu.Unlock()
-	if sleep && cancel != nil {
+
+	if cancel != nil {
 		cancel()
 	}
-	if changed {
-		if needReinit {
-			if _, hasAuto := d.autoTarget(); !hasAuto {
-				go d.retryInitBluetooth()
-			}
-		}
-		d.wakeReconnect()
+	if hasLink {
+		d.logger.Logf("[BT] System suspend: releasing active remote link")
+		go d.teardownOnSuspend(seq)
+	} else {
+		d.logger.Logf("[BT] System suspend: pausing auto-reconnect")
 	}
+}
+
+func (d *Daemon) teardownOnSuspend(seq uint64) {
+	select {
+	case <-d.stopReconnCh:
+		return
+	default:
+	}
+	d.connectMu.Lock()
+	defer d.connectMu.Unlock()
+
+	d.stateMu.Lock()
+	stillSuspended := d.suspended && d.powerSeq == seq
+	hasLink := d.activeLink != nil
+	d.stateMu.Unlock()
+	if !stillSuspended || !hasLink {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 900*time.Millisecond)
+	defer cancel()
+	d.disconnectActiveLocked(ctx, false)
+}
+
+// Resume exits system suspension, evicts any stale pre-sleep BLE session (even if
+// /suspend did not arrive before kernel freeze), marks the HCI controller for
+// post-sleep reset/reopen, and wakes the auto-reconnect worker.
+func (d *Daemon) Resume() {
+	now := time.Now()
+	d.stateMu.Lock()
+	wasSuspended := d.suspended
+	kernelSlept := d.hasKernelSleptLocked()
+	recentlyResumed := !d.lastResumeAt.IsZero() && now.Sub(d.lastResumeAt) < 2*time.Second
+	if !wasSuspended && !kernelSlept && recentlyResumed {
+		d.stateMu.Unlock()
+		d.wakeReconnect()
+		return
+	}
+	d.suspended = false
+	d.lastResumeAt = now
+	d.powerSeq++
+	seq := d.powerSeq
+	if d.hci != nil {
+		d.needsHCIRecovery = true
+	}
+	hasStaleLink := d.activeLink != nil
+	d.stateMu.Unlock()
+
+	d.logger.Logf("[BT] System resume: recovering Bluetooth controller and auto-reconnect")
+	if hasStaleLink || kernelSlept {
+		d.cancelPendingConnect()
+	}
+	go d.recoverOnResume(seq)
+}
+
+func (d *Daemon) recoverOnResume(seq uint64) {
+	select {
+	case <-d.stopReconnCh:
+		return
+	default:
+	}
+	d.connectMu.Lock()
+	d.stateMu.Lock()
+	if d.suspended || d.powerSeq != seq {
+		d.stateMu.Unlock()
+		d.connectMu.Unlock()
+		return
+	}
+	link := d.activeLink
+	atvv := d.activeATVV
+	kernelSlept := d.hasKernelSleptLocked()
+	d.stateMu.Unlock()
+
+	if atvv != nil {
+		atvv.Shutdown()
+	}
+	if link != nil {
+		if kernelSlept {
+			link.ForceClose(errors.New("stale BLE link dropped after deep sleep"))
+			d.clearActiveSession(link)
+		} else {
+			ctx, cancel := context.WithTimeout(context.Background(), 600*time.Millisecond)
+			d.disconnectActiveLocked(ctx, false)
+			cancel()
+		}
+	}
+
+	_, hasAuto := d.autoTarget()
+	d.stateMu.Lock()
+	needStandaloneInit := !hasAuto && (d.hci == nil || d.needsHCIRecovery || d.hasKernelSleptLocked())
+	d.stateMu.Unlock()
+	if needStandaloneInit {
+		ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+		_, _ = d.ensureHCI(ctx)
+		cancel()
+	}
+	d.connectMu.Unlock()
+	d.wakeReconnect()
 }
 
 func (d *Daemon) autoTarget() (PairedDevice, bool) {

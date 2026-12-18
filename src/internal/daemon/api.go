@@ -52,7 +52,11 @@ func (d *Daemon) handlePower(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
 		return
 	}
-	d.setSuspended(r.URL.Path == "/suspend")
+	if r.URL.Path == "/suspend" {
+		d.Suspend()
+	} else {
+		d.Resume()
+	}
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
