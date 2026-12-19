@@ -4,9 +4,9 @@
 
 KRemote 也能让 Chromecast 遥控器变成 Kindle 的翻页器。把 Kindle 放在支架上，按右键翻页，用音量键调亮度。读到喜欢的一句话，还可以用遥控器选中它，把想法说出来，存成书里的批注。
 
-这是一款 **KOReader 插件**，需要一台已越狱并装好 KOReader 的 Kindle。翻页、调亮度和画线只用蓝牙，**不用连 Wi-Fi，也不用申请 API 密钥**。
+这是一款 **KOReader 插件**，需要一台已越狱并装好 KOReader 的 Kindle。翻页、调亮度和画线只用蓝牙，**不用连 Wi-Fi**。
 
-[下载最新版](https://github.com/rollingshmily/Kremote/releases/latest) · [查看更新记录](CHANGELOG.md) · [已有旧版，怎么升级？](#更新插件)
+[下载最新版](https://github.com/rollingshmily/Kremote/releases/latest) · [查看更新记录](CHANGELOG.md) · 
 
 <p align="center">
   <img src="docs/images/remote.png" width="30%" alt="按键映射，点遥控器上的按键就能改功能">
@@ -36,30 +36,6 @@ KRemote 也能让 Chromecast 遥控器变成 Kindle 的翻页器。把 Kindle �
 - **读完想整理笔记**，点「整理批注」。在「更多工具」里还能保存常用问题，或者打开隔天续读提醒。提醒默认关闭，打开后也要点确认才会发起回顾。
 
 之前给 AI Assistant 绑过提问、X-Ray 或前情提要手势？停用它并重启 KOReader 后，KRemote 会接着用这些手势。模型和密钥仍以 KRemote 的设置为准。
-
-### 换字体
-
-点 KRemote 主面板顶部的「外观」，或从「阅读 AI → 更多工具 → 外观」进入。
-
-- **界面字体**用于主面板、按键说明、菜单和弹窗，默认跟随 KOReader。
-- **AI 正文字体**默认跟随阅读字体，可以单独换字体和调字号。两项设置互不影响，也不会改变书籍排版。
-- 两个字体列表都会优先显示 Kindle 的 `fonts/` 里自己放的字体，接着列出 KOReader 的本地字体。同一字体有多个字重时，可以按文件分别选择。
-- **下载开源字体**里可以按需下载以下八款字体。文泉驿微米黑按 Apache 2.0 许可提供，其余七款采用 SIL OFL 1.1。下载默认启用国内镜像自动加速（GitHub 加速节点与阿里云、清华开源镜像自动回退），KRemote 会严格核对文件大小、SHA-256 与许可文件，直接保存到 `koreader/fonts/`，不覆盖同名文件。
-
-| 字体 | 下载量（约） |
-| --- | ---: |
-| [霞鹜文楷](https://github.com/lxgw/LxgwWenKai/releases/tag/v1.530) | 26 MB |
-| [Noto 宋体（简中）](https://github.com/notofonts/noto-cjk/releases/tag/Serif2.003) | 25 MB |
-| [朱雀仿宋（预览版）](https://github.com/TrionesType/zhuque/releases/tag/v0.212) | 6 MB |
-| [霞鹜文楷屏幕阅读版](https://github.com/lxgw/LxgwWenKai-Screen/releases/tag/v1.530) | 26 MB |
-| [思源黑体（简中）](https://github.com/adobe-fonts/source-han-sans) | 17 MB |
-| [文泉驿微米黑](https://packages.debian.org/sid/fonts-wqy-microhei) | 2.4 MB |
-| [得意黑（Smiley Sans，斜体）](https://github.com/atelier-anchor/smiley-sans/releases/tag/v2.0.1) | 6 MB |
-| [更纱黑体 UI SC（简体中文，常规字重）](https://github.com/be5invis/Sarasa-Gothic/releases/tag/v1.0.44) | 12 MB |
-
-下载后，回到「外观」选择要用在哪儿。若 KOReader 的书籍字体列表尚未显示新字体，重启 KOReader 即可。选用的字体被移除后，KRemote 会回到默认字体。
-
-**想用其他字体？** 可以去厂商官网获取[阿里巴巴普惠体](https://www.alibabafonts.com/)、[OPPO Sans](https://www.coloros.com/article/A00000074/) 或 [HarmonyOS Sans](https://developer.huawei.com/consumer/cn/design/resource/)。请先查看随包许可。把解压后的常规字重文件（`.ttf` 或 `.otf`）放进 `koreader/fonts/`，重启 KOReader，再到「外观」选择已识别的字体。KRemote 不分发这三款字体。
 
 ## 连上遥控器，试试翻页
 
@@ -165,6 +141,30 @@ Kindle 只在远程输入期间临时允许当前 Wi-Fi 子网访问本次监听
 想把这段回答留在书里，就点「存为该段批注」。
 
 **哪些内容会发出去？** 语音识别服务会收到录音。KRemote 在内存中处理音频，不在 Kindle 保存录音文件，也不把识别结果正文写入运行日志。向 AI 提问时，你选用的 AI 服务可能会收到问题、选中的段落、本页文字或批注。
+
+### 换字体
+
+点 KRemote 主面板顶部的「外观」，或从「阅读 AI → 更多工具 → 外观」进入。
+
+- **界面字体**用于主面板、按键说明、菜单和弹窗，默认跟随 KOReader。
+- **AI 正文字体**默认跟随阅读字体，可以单独换字体和调字号。两项设置互不影响，也不会改变书籍排版。
+- 两个字体列表都会优先显示 Kindle 的 `fonts/` 里自己放的字体，接着列出 KOReader 的本地字体。同一字体有多个字重时，可以按文件分别选择。
+- **下载开源字体**里可以按需下载以下八款字体。文泉驿微米黑按 Apache 2.0 许可提供，其余七款采用 SIL OFL 1.1。下载默认启用国内镜像自动加速（GitHub 加速节点与阿里云、清华开源镜像自动回退），KRemote 会严格核对文件大小、SHA-256 与许可文件，直接保存到 `koreader/fonts/`，不覆盖同名文件。
+
+| 字体 | 下载量（约） |
+| --- | ---: |
+| [霞鹜文楷](https://github.com/lxgw/LxgwWenKai/releases/tag/v1.530) | 26 MB |
+| [Noto 宋体（简中）](https://github.com/notofonts/noto-cjk/releases/tag/Serif2.003) | 25 MB |
+| [朱雀仿宋（预览版）](https://github.com/TrionesType/zhuque/releases/tag/v0.212) | 6 MB |
+| [霞鹜文楷屏幕阅读版](https://github.com/lxgw/LxgwWenKai-Screen/releases/tag/v1.530) | 26 MB |
+| [思源黑体（简中）](https://github.com/adobe-fonts/source-han-sans) | 17 MB |
+| [文泉驿微米黑](https://packages.debian.org/sid/fonts-wqy-microhei) | 2.4 MB |
+| [得意黑（Smiley Sans，斜体）](https://github.com/atelier-anchor/smiley-sans/releases/tag/v2.0.1) | 6 MB |
+| [更纱黑体 UI SC（简体中文，常规字重）](https://github.com/be5invis/Sarasa-Gothic/releases/tag/v1.0.44) | 12 MB |
+
+下载后，回到「外观」选择要用在哪儿。若 KOReader 的书籍字体列表尚未显示新字体，重启 KOReader 即可。选用的字体被移除后，KRemote 会回到默认字体。
+
+**想用其他字体？** 可以去厂商官网获取[阿里巴巴普惠体](https://www.alibabafonts.com/)、[OPPO Sans](https://www.coloros.com/article/A00000074/) 或 [HarmonyOS Sans](https://developer.huawei.com/consumer/cn/design/resource/)。请先查看随包许可。把解压后的常规字重文件（`.ttf` 或 `.otf`）放进 `koreader/fonts/`，重启 KOReader，再到「外观」选择已识别的字体。KRemote 不分发这三款字体。
 
 ## 更新插件
 
