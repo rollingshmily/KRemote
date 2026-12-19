@@ -204,7 +204,12 @@ func post(ctx context.Context, hc *http.Client, endpoint string, headers http.He
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		return nil, errors.New("语音接口连接失败，请检查网络、代理和设备时间")
+		if hc != nil && hc.Transport != nil {
+			if tr, ok := hc.Transport.(*http.Transport); ok && tr.Proxy != nil {
+				return nil, errors.New("语音接口连接失败，请检查网络、代理和设备时间")
+			}
+		}
+		return nil, errors.New("语音接口连接失败，请检查 Wi-Fi 网络和设备时间")
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode/100 != 2 {

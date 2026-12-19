@@ -213,7 +213,10 @@ func (c *Client) runLive(ctx context.Context, cfg Config, frames <-chan []byte) 
 			defer resp.Body.Close()
 			return "", speechHTTPError(cfg.Preset, resp)
 		}
-		return "", errors.New("无法连接流式识别服务，请检查网络、代理和设备时间")
+		if strings.TrimSpace(cfg.ProxyURL) != "" {
+			return "", errors.New("无法连接流式识别服务，请检查网络、代理和设备时间")
+		}
+		return "", errors.New("无法连接流式识别服务，请检查 Wi-Fi 网络和设备时间")
 	}
 	defer conn.Close()
 	if (cfg.Preset == "paraformer" || cfg.Preset == "qwen_live") && c.Logf != nil {

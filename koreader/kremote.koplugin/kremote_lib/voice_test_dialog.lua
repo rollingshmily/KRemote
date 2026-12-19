@@ -439,7 +439,10 @@ function VoiceTestDialog:onRunAPITest()
             if os.time() - started_at > 28 then
                 self._api_testing = false
                 self.live_state = "error"
-                self.live_msg = "云端接口测试超时，请检查 Kindle Wi-Fi、代理或 API Key"
+                local kproxy_installed = require("kremote_lib/backend").isKProxyInstalled(self.backend)
+                self.live_msg = kproxy_installed
+                    and "云端接口测试超时，请检查 Kindle Wi-Fi、代理或 API Key"
+                    or "云端接口测试超时，请检查 Kindle Wi-Fi 或 API Key"
                 self:rebuild()
                 self:repaint()
                 return

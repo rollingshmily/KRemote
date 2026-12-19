@@ -843,11 +843,41 @@ do
     panel:rebuildLayout()
 end
 
+-- 默认未安装 kproxy 插件时，语音页与 AI 预设菜单不展示任何网络代理入口
 panel:paintTo(mock_bb, 0, 0)
 cells = collectTapCells(panel)
-check(cells["toggle_kproxy"] ~= nil, "toggle_kproxy button present")
+check(cells["toggle_kproxy"] == nil and cells["edit_proxy"] == nil, "proxy controls hidden when kproxy plugin is not installed")
+panel:openAIPresetTemplates()
+do
+    local ai_preset_dlg = UIManager_obj:getNthTopWidget(1)
+    local has_ai_proxy_opt = false
+    for _, opt in ipairs(ai_preset_dlg.options or {}) do
+        if tostring(opt.text or ""):find("代理", 1, true) then has_ai_proxy_opt = true end
+    end
+    check(not has_ai_proxy_opt, "AI preset dialog hides proxy entry when kproxy is not installed")
+    ai_preset_dlg:close()
+end
+
+-- 安装了 kproxy 插件时，语音页与 AI 预设菜单正常展示代理入口并可一键切换
+package.loaded.pluginloader = { enabled_plugins = { { name = "kproxy" } } }
+panel:rebuildLayout()
+panel:paintTo(mock_bb, 0, 0)
+cells = collectTapCells(panel)
+check(cells["toggle_kproxy"] ~= nil and cells["edit_proxy"] ~= nil, "toggle_kproxy & edit_proxy present when kproxy is installed")
 cells["toggle_kproxy"]:onTapKRemoteCell()
 check_eq(panel.cfg.asr.proxy_url, "http://127.0.0.1:7890", "Kproxy proxy toggled on")
+panel:openAIPresetTemplates()
+do
+    local ai_preset_dlg = UIManager_obj:getNthTopWidget(1)
+    local has_ai_proxy_opt = false
+    for _, opt in ipairs(ai_preset_dlg.options or {}) do
+        if tostring(opt.text or ""):find("阅读 AI 网络代理", 1, true) then has_ai_proxy_opt = true end
+    end
+    check(has_ai_proxy_opt, "AI preset dialog shows proxy entry when kproxy is installed")
+    ai_preset_dlg:close()
+end
+package.loaded.pluginloader = nil
+panel:rebuildLayout()
 
 cells["tab:ai"]:onTapKRemoteCell()
 check_eq(panel.active_tab, "ai", "switch to standalone AI tab")
@@ -1181,6 +1211,57 @@ local Backend = require("kremote_lib/backend")
     top():onRemoteKey("right","click")
     top():onRemoteKey("ok","click")
     check(top()==test_panel and events[#events]=="download" and not test_panel._updated, "cancel download skips installation")
+
+    -- 安装完成后弹窗提供「立即重启 KOReader」与「稍后重启」，一键安全保存阅读进度并重启 KOReader
+    mode, cancel = "check", false
+    local saved_popen = io.popen
+    io.popen = function(cmd)
+        events[#events + 1] = cmd
+        return {
+            read = function() return '{"version":"v99.1.0"}' end,
+            close = function() return true, "exit", 0 end,
+        }
+    end
+    mock_next_json_val = { version = "v99.1.0", digest = "mock", notes = "- 测试更新" }
+    test_panel:checkUpdate()
+    mode = "download"
+    top():onRemoteKey("right", "click")
+    top():onRemoteKey("ok", "click")
+    io.popen = saved_popen
+    local done_dlg = top()
+    check_eq(done_dlg.title, "更新已安装", "installed notice shown after install")
+    check_eq(done_dlg.ok_text, "立即重启 KOReader", "installed notice primary action is immediate restart")
+    check_eq(done_dlg.cancel_text, "稍后重启", "installed notice secondary action is restart later")
+    check(not done_dlg.cancel_selected, "immediate restart button is focused by default for remote OK")
+    done_dlg:paintTo(mock_bb, 0, 0)
+    collectTapCells(done_dlg).notice_cancel:onTapKRemoteCell()
+    check_eq(top(), test_panel, "restart later returns to panel")
+    test_panel:paintTo(mock_bb, 0, 0)
+    collectTapCells(test_panel).check_update:onTapKRemoteCell()
+    check_eq(top().title, "更新已安装", "tapping header update pill reopens restart prompt")
+
+    local exit_or_restart_called = false
+    local restart_ko_called = false
+    local saved_restart = UIManager_obj.restartKOReader
+    UIManager_obj.restartKOReader = function() restart_ko_called = true end
+    test_panel.plugin = {
+        settings = { flush = function() end },
+        ui = {
+            menu = {
+                exitOrRestart = function(_, cb)
+                    exit_or_restart_called = true
+                    if cb then cb() end
+                end,
+            },
+        },
+    }
+    top():onRemoteKey("ok", "click")
+    UIManager_obj.restartKOReader = saved_restart
+    check(test_panel.closed and exit_or_restart_called and restart_ko_called,
+        "immediate restart closes panel, saves open book via exitOrRestart, and restarts KOReader")
+
+    test_panel = PanelDialog:new{ backend = backend }
+    UIManager_obj:show(test_panel)
     mock_next_json_val = nil
     test_panel:onForgetDevice("mock")
     top():onRemoteKey("ok","click")
@@ -5333,14 +5414,21 @@ end)()
         "check_update pill button supports long-press hold gesture")
     cells.check_update:onHoldKRemoteCell()
     check(top().title == "更新与字体下载源", "long-press check_update opens update source picker")
+    check_eq(#top().options, #Backend.UPDATE_SOURCES, "update source picker hides network proxy option when kproxy is not installed")
     top():activateOption(2) -- EdgeOne 国内加速
     check_eq(real_be:getUpdateConfig().source, "edgeone", "persisted selected mirror to update.json")
     check_eq(real_be:updateSourceLabel(), "EdgeOne 加速", "updated short label for selected mirror")
-    top():close()
 
     real_be:saveUpdateConfig({ source = "direct", custom_mirror = "", proxy_url = "http://127.0.0.1:7890" })
-    check_eq(real_be:updateSourceLabel(), "官方直连 + 代理", "label reflects direct route plus proxy")
-    check(UpdateSource.label(real_be):find("代理", 1, true) ~= nil, "UpdateSource helper matches backend label")
+    check_eq(real_be:updateSourceLabel(), "官方直连", "proxy tag hidden in label when kproxy is not installed")
+
+    package.loaded.pluginloader = { enabled_plugins = { { name = "kproxy" } } }
+    check_eq(real_be:updateSourceLabel(), "官方直连 + 代理", "label reflects direct route plus proxy when kproxy is installed")
+    check(UpdateSource.label(real_be):find("代理", 1, true) ~= nil, "UpdateSource helper matches backend label when kproxy is installed")
+    cells.check_update:onHoldKRemoteCell()
+    check_eq(#top().options, #Backend.UPDATE_SOURCES + 1, "update source picker shows network proxy option when kproxy is installed")
+    top():close()
+    package.loaded.pluginloader = nil
 
     panel:onClose()
     os.execute("rm -rf '" .. tmp_dir .. "'")

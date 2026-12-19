@@ -1074,11 +1074,48 @@ function PanelDialog:showUpdateSettings(retry_after)
     })
 end
 
+function PanelDialog:restartKOReader()
+    if not self.closed then
+        self:onClose()
+    end
+    EventServer.stop()
+    if self.plugin and self.plugin.settings and type(self.plugin.settings.flush) == "function" then
+        pcall(function() self.plugin.settings:flush() end)
+    end
+    local function doRestart()
+        if type(UIManager.restartKOReader) == "function" then
+            UIManager:restartKOReader()
+        elseif type(UIManager.quit) == "function" then
+            UIManager:quit(85)
+        end
+    end
+    local ui = (self.plugin and self.plugin.ui)
+        or (package.loaded["apps/reader/readerui"] and package.loaded["apps/reader/readerui"].instance)
+        or (package.loaded["apps/filemanager/filemanager"] and package.loaded["apps/filemanager/filemanager"].instance)
+    if type(ui) == "table" and type(ui.menu) == "table" and type(ui.menu.exitOrRestart) == "function" then
+        ui.menu:exitOrRestart(doRestart)
+        return
+    end
+    if type(ui) == "table" and type(ui.onClose) == "function" then
+        pcall(ui.onClose, ui)
+    end
+    doRestart()
+end
+
 function PanelDialog:checkUpdate()
     local function installed()
+        if not self.closed then
+            self:rebuildLayout()
+            self:refreshScreen("ui", false)
+        end
         ChoiceDialog.notice{
             title = "更新已安装", version = self._updated,
             text = "重启 KOReader 后，新版本就会生效。你的设置已保留。",
+            cancel_text = "稍后重启",
+            ok_text = "立即重启 KOReader",
+            ok_callback = function()
+                self:restartKOReader()
+            end,
         }
     end
     if self._updated then return installed() end
@@ -1165,12 +1202,15 @@ function PanelDialog:checkUpdate()
 end
 
 function PanelDialog:buildHeaderBar(content_w)
+    local update_label = self._updated
+        and (self._updated .. " · 重启生效")
+        or (Backend.VERSION .. " · 检查更新")
     local left_col = HorizontalGroup:new{
         align = "center",
         Widgets.label("KRemote", 19, true, Theme.color.ink),
         Widgets.hspace(8),
         Widgets.pill_button{
-            id = "check_update", text = Backend.VERSION .. " · 检查更新",
+            id = "check_update", text = update_label,
             size = 11, height = Theme.dp(28), pad_h = Theme.dp(8),
             callback = function()
                 self:clearSelectedKey()
@@ -2175,43 +2215,47 @@ function PanelDialog:buildVoiceCard(card_w, inner_w, card_pad_v, avail_h, compac
         }
     )
 
-    local proxy_val = asString(asr.proxy_url)
-    local has_kproxy = (proxy_val == "http://127.0.0.1:7890")
-    local proxy_sub = (proxy_val ~= "") and ("当前代理: " .. proxy_val) or "当前语音服务直连 Wi-Fi"
-    local proxy_btns = HorizontalGroup:new{
-        align = "center",
-        Widgets.pill_button{
-            id = "toggle_kproxy",
-            text = has_kproxy and "✓ Kproxy" or "启用 Kproxy",
-            style = has_kproxy and "outline_strong" or "default",
-            size = 11,
-            height = Theme.dp(30),
-            pad_h = Theme.dp(10),
-            callback = function()
-                self:saveConfigField(function(c)
-                    c.asr = c.asr or {}
-                    c.asr.proxy_url = has_kproxy and "" or "http://127.0.0.1:7890"
-                end, has_kproxy and "已切回 Wi-Fi 直连" or "已启用 Kproxy 代理 127.0.0.1:7890")
-            end,
-        },
-        Widgets.hspace(6),
-        Widgets.pill_button{
-            id = "edit_proxy",
-            text = "自定义",
-            size = 11,
-            height = Theme.dp(30),
-            pad_h = Theme.dp(10),
-            callback = function()
-                self:promptInput("输入 HTTP 代理地址 (留空直连)", asr.proxy_url or "", "http://127.0.0.1:7890", function(val)
+    local kproxy_installed = Backend.isKProxyInstalled(self.backend)
+    local proxy_row
+    if kproxy_installed then
+        local proxy_val = asString(asr.proxy_url)
+        local has_kproxy = (proxy_val == "http://127.0.0.1:7890")
+        local proxy_sub = (proxy_val ~= "") and ("当前代理: " .. proxy_val) or "当前语音服务直连 Wi-Fi"
+        local proxy_btns = HorizontalGroup:new{
+            align = "center",
+            Widgets.pill_button{
+                id = "toggle_kproxy",
+                text = has_kproxy and "✓ Kproxy" or "启用 Kproxy",
+                style = has_kproxy and "outline_strong" or "default",
+                size = 11,
+                height = Theme.dp(30),
+                pad_h = Theme.dp(10),
+                callback = function()
                     self:saveConfigField(function(c)
                         c.asr = c.asr or {}
-                        c.asr.proxy_url = val
-                    end, val ~= "" and ("代理已设为 " .. val) or "已清除代理（直连）")
-                end)
-            end,
-        },
-    }
-    local proxy_row = makeSettingRow("asr_proxy", "网络代理", proxy_sub, proxy_btns)
+                        c.asr.proxy_url = has_kproxy and "" or "http://127.0.0.1:7890"
+                    end, has_kproxy and "已切回 Wi-Fi 直连" or "已启用 Kproxy 代理 127.0.0.1:7890")
+                end,
+            },
+            Widgets.hspace(6),
+            Widgets.pill_button{
+                id = "edit_proxy",
+                text = "自定义",
+                size = 11,
+                height = Theme.dp(30),
+                pad_h = Theme.dp(10),
+                callback = function()
+                    self:promptInput("输入 HTTP 代理地址 (留空直连)", asr.proxy_url or "", "http://127.0.0.1:7890", function(val)
+                        self:saveConfigField(function(c)
+                            c.asr = c.asr or {}
+                            c.asr.proxy_url = val
+                        end, val ~= "" and ("代理已设为 " .. val) or "已清除代理（直连）")
+                    end)
+                end,
+            },
+        }
+        proxy_row = makeSettingRow("asr_proxy", "网络代理", proxy_sub, proxy_btns)
+    end
 
     local top_controls = VerticalGroup:new{
         align = "left",
@@ -2221,7 +2265,10 @@ function PanelDialog:buildVoiceCard(card_w, inner_w, card_pad_v, avail_h, compac
         Widgets.vspace(gap_v),
         gain_row,
     }
-    local detail_rows = { key_row, param_row, proxy_row }
+    local detail_rows = { key_row, param_row }
+    if proxy_row then
+        detail_rows[#detail_rows + 1] = proxy_row
+    end
 
     -- 若屏幕高度充足则一页完整展示；紧凑/横屏/小屏则按可用高度自动拆分多页，确保绝不垂直溢出
     local border = math.max(1, Theme.dp(1))
@@ -2233,9 +2280,11 @@ function PanelDialog:buildVoiceCard(card_w, inner_w, card_pad_v, avail_h, compac
         key_row,
         Widgets.hairline(inner_w, Theme.color.hair),
         param_row,
-        Widgets.hairline(inner_w, Theme.color.hair),
-        proxy_row,
     }
+    if proxy_row then
+        full_body[#full_body + 1] = Widgets.hairline(inner_w, Theme.color.hair)
+        full_body[#full_body + 1] = proxy_row
+    end
     local est_h = full_body:getSize().h + 2 * card_pad_v + 2 * border
     if est_h <= avail_h then
         self._voice_total_pages = 1
@@ -2472,17 +2521,19 @@ function PanelDialog:openAIPresetTemplates()
             end,
         }
     end
-    opts[#opts+1] = {
-        text = "阅读 AI 网络代理 · " .. (trimStr(asTable(self.cfg.ai).proxy_url) == "" and "直连" or "已配置"),
-        callback = function()
-            self:promptInput("阅读 AI 网络代理（留空直连）", asTable(self.cfg.ai).proxy_url, "http://127.0.0.1:7890", function(v)
-                self:saveConfigField(function(c)
-                    c.ai = c.ai or {}
-                    c.ai.proxy_url = trimStr(v)
-                end, "阅读 AI 代理已保存")
-            end)
-        end,
-    }
+    if Backend.isKProxyInstalled(self.backend) then
+        opts[#opts+1] = {
+            text = "阅读 AI 网络代理 · " .. (trimStr(asTable(self.cfg.ai).proxy_url) == "" and "直连" or "已配置"),
+            callback = function()
+                self:promptInput("阅读 AI 网络代理（留空直连）", asTable(self.cfg.ai).proxy_url, "http://127.0.0.1:7890", function(v)
+                    self:saveConfigField(function(c)
+                        c.ai = c.ai or {}
+                        c.ai.proxy_url = trimStr(v)
+                    end, "阅读 AI 代理已保存")
+                end)
+            end,
+        }
+    end
     ChoiceDialog.show{
         title = "从常用 AI 预设模板添加",
         subtitle = "选择模板后单独填写阅读 AI 密钥",

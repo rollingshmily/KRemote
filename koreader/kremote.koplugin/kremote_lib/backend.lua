@@ -23,7 +23,7 @@ local worker_ok, Worker = pcall(require, "kremote_lib/reading_worker")
 local Backend = {}
 Backend.__index = Backend
 
-Backend.VERSION = "v1.0.4"
+Backend.VERSION = "v1.0.5"
 Backend.API_BASE = "http://127.0.0.1:8765"
 Backend.DEFAULT_PID_FILE = "/tmp/kremote_run/kremote.pid"
 
@@ -390,6 +390,43 @@ function Backend:saveUpdateConfig(cfg)
     return writeFile(path, encoded)
 end
 
+function Backend.isKProxyInstalled(self)
+    if type(self) == "table" and self._kproxy_installed ~= nil then
+        return self._kproxy_installed == true
+    end
+    local loader = package.loaded.pluginloader
+    if type(loader) == "table" and (type(loader.enabled_plugins) == "table" or type(loader.disabled_plugins) == "table") then
+        for _, list in ipairs({ loader.enabled_plugins, loader.disabled_plugins }) do
+            if type(list) == "table" then
+                for _, mod in ipairs(list) do
+                    if type(mod) == "table" and (mod.name == "kproxy"
+                            or (type(mod.fullname) == "string" and mod.fullname:lower() == "kproxy")
+                            or (type(mod.path) == "string" and mod.path:find("kproxy%.koplugin") ~= nil)) then
+                        return true
+                    end
+                end
+            end
+        end
+        return false
+    end
+    local pdir = (type(self) == "table" and type(self.plugin_dir) == "string" and self.plugin_dir ~= "")
+        and self.plugin_dir or detectPluginDir()
+    local parent = pdir:gsub("/+$", ""):match("^(.*)/[^/]+$")
+    if parent and (fileExists(parent .. "/kproxy.koplugin/main.lua") or fileExists(parent .. "/kproxy.koplugin/_meta.lua")) then
+        return true
+    end
+    if DataStorage and type(DataStorage.getDataDir) == "function" then
+        local ok, ddir = pcall(DataStorage.getDataDir, DataStorage)
+        if ok and type(ddir) == "string" and ddir ~= "" then
+            local kp = ddir:gsub("/+$", "") .. "/plugins/kproxy.koplugin"
+            if fileExists(kp .. "/main.lua") or fileExists(kp .. "/_meta.lua") then
+                return true
+            end
+        end
+    end
+    return false
+end
+
 function Backend:updateSourceLabel(cfg)
     cfg = type(cfg) == "table" and cfg or self:getUpdateConfig()
     local label = "自动加速"
@@ -404,7 +441,7 @@ function Backend:updateSourceLabel(cfg)
             end
         end
     end
-    if trimStr(cfg.proxy_url) ~= "" then
+    if Backend.isKProxyInstalled(self) and trimStr(cfg.proxy_url) ~= "" then
         label = label .. " + 代理"
     end
     return label

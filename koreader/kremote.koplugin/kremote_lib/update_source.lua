@@ -136,33 +136,35 @@ function M.show(backend, opts)
         }
     end
 
-    local proxy_state = (cfg.proxy_url and cfg.proxy_url ~= "") and cfg.proxy_url or "直连"
-    options[#options + 1] = {
-        text = "网络代理  ·  " .. proxy_state,
-        callback = function()
-            promptLine(
-                "更新与字体代理（留空直连）",
-                cfg.proxy_url,
-                "http://127.0.0.1:7890",
-                function(val)
-                    local cleaned, err = Backend.validateUpdateProxy(val)
-                    if cleaned == nil then
-                        ChoiceDialog.notice{
-                            title = "代理地址无效",
-                            text = err,
-                            ok_text = "重新填写",
-                            cancel_text = "取消",
-                            ok_callback = function() M.show(backend, opts) end,
-                        }
-                        return
+    if Backend.isKProxyInstalled(backend) then
+        local proxy_state = (cfg.proxy_url and cfg.proxy_url ~= "") and cfg.proxy_url or "直连"
+        options[#options + 1] = {
+            text = "网络代理  ·  " .. proxy_state,
+            callback = function()
+                promptLine(
+                    "更新与字体代理（留空直连）",
+                    cfg.proxy_url,
+                    "http://127.0.0.1:7890",
+                    function(val)
+                        local cleaned, err = Backend.validateUpdateProxy(val)
+                        if cleaned == nil then
+                            ChoiceDialog.notice{
+                                title = "代理地址无效",
+                                text = err,
+                                ok_text = "重新填写",
+                                cancel_text = "取消",
+                                ok_callback = function() M.show(backend, opts) end,
+                            }
+                            return
+                        end
+                        cfg.proxy_url = cleaned
+                        M.saveConfig(backend, cfg)
+                        M.show(backend, opts)
                     end
-                    cfg.proxy_url = cleaned
-                    M.saveConfig(backend, cfg)
-                    M.show(backend, opts)
-                end
-            )
-        end,
-    }
+                )
+            end,
+        }
+    end
 
     return ChoiceDialog.show{
         title = "更新与字体下载源",
