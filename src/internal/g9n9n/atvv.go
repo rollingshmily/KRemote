@@ -152,9 +152,10 @@ type ATVVSession struct {
 	playbackFallbackTried bool
 	prefersCaptureMode    bool
 	micOpenRejected       bool
-	hostOpenSentAt        time.Time
-	hostOpenedStream      bool
-	searchPressedAt       time.Time
+	hostOpenSentAt          time.Time
+	hostOpenedStream        bool
+	physicalStartedDirectly bool
+	searchPressedAt         time.Time
 	cancelUntil           time.Time
 	draining              bool
 	drainTimer            *time.Timer
@@ -407,6 +408,15 @@ func (s *ATVVSession) HandleControl(data []byte) {
 			return
 		}
 		if s.streaming || s.micOpened || s.awaitingReopen {
+			// Genuine Google G9N9N (e.g. A0 / FW 26.2) sends AUDIO_START (0x04, interaction=0x03)
+			// immediately on physical voice-key press, followed 1–50ms later by a companion START_SEARCH (0x08)
+			// for the same press. Ignore that companion 0x08 so it never cancels the active press as a second press.
+			if s.streaming && !s.handsFreeReopened && !s.awaitingReopen && !s.hostOpenedStream &&
+				s.physicalStartedDirectly && time.Since(s.startedAt) < 500*time.Millisecond {
+				s.physicalStartedDirectly = false
+				s.mu.Unlock()
+				return
+			}
 			// Second press in toggle / smart_toggle mode closes the mic.
 			// If MIC_OPEN is still waiting inside the 120ms settle window, cancel cleanly without transmitting.
 			if s.awaitingReopen && s.reopenDelayTimer != nil && !s.streaming {
@@ -435,6 +445,7 @@ func (s *ATVVSession) HandleControl(data []byte) {
 		s.awaitingReopen = false
 		s.hostOpenSentAt = time.Time{}
 		s.hostOpenedStream = false
+		s.physicalStartedDirectly = false
 		s.searchPressedAt = time.Now()
 		s.cancelUntil = time.Time{}
 		caps := s.caps
@@ -575,8 +586,10 @@ func (s *ATVVSession) HandleControl(data []byte) {
 				s.Logf("[ATVV] capture mode (0x01) preferred for subsequent host opens")
 			}
 			s.hostOpenedStream = true
+			s.physicalStartedDirectly = false
 		} else if !alreadyStreamingOrReopen(s.streaming, wasReopen) {
 			s.hostOpenedStream = false
+			s.physicalStartedDirectly = !s.micOpened && incomingInteraction == 0x03
 		}
 		s.hostOpenSentAt = time.Time{}
 		s.micOpenRejected = false
@@ -745,7 +758,8 @@ func (s *ATVVSession) HandleAudio(data []byte) {
 // MIC_OPEN (0x0C 0x00, automatically falling back to 0x0C 0x01 Capture for A3/26.5 batches if needed).
 func (s *ATVVSession) tryReopenHandsFreeOnShortTap() bool {
 	s.mu.Lock()
-	if s.draining || s.effectiveModeLocked() != VoiceModeSmartToggle || s.handsFreeReopened || s.searchPressedAt.IsZero() || (!s.streaming && !s.micOpened) {
+	mode := s.effectiveModeLocked()
+	if s.draining || (mode != VoiceModeSmartToggle && mode != VoiceModeToggle) || s.handsFreeReopened || s.searchPressedAt.IsZero() || (!s.streaming && !s.micOpened) {
 		s.mu.Unlock()
 		return false
 	}
@@ -1013,6 +1027,7 @@ func (s *ATVVSession) Shutdown() {
 	s.handsFreeReopened = false
 	s.hostOpenSentAt = time.Time{}
 	s.hostOpenedStream = false
+	s.physicalStartedDirectly = false
 	s.prefersCaptureMode = false
 	s.micOpenRejected = false
 	s.micOpened = false
@@ -1187,6 +1202,7 @@ func (s *ATVVSession) finishStreamBeforeResultLocked(reason string, beforeResult
 	s.handsFreeReopened = false
 	s.hostOpenSentAt = time.Time{}
 	s.hostOpenedStream = false
+	s.physicalStartedDirectly = false
 	s.micOpenRejected = false
 	s.searchPressedAt = time.Time{}
 	if !s.streaming {

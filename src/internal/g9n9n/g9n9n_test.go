@@ -503,3 +503,67 @@ func TestOriginal0110HandsFreeOpenAndCaptureFallback(t *testing.T) {
 		})
 	}
 }
+
+func TestOriginalFW262CompanionStartSearchAndToggleMode(t *testing.T) {
+	for _, mode := range []VoiceMode{VoiceModeSmartToggle, VoiceModeToggle} {
+		t.Run(string(mode), func(t *testing.T) {
+			commands := make(chan []byte, 8)
+			s := NewATVVSession(func(b []byte) error {
+				commands <- append([]byte(nil), b...)
+				return nil
+			}, t.Logf)
+			defer s.Shutdown()
+			s.Mode = mode
+			s.MinDuration = 10 * time.Millisecond
+			s.ReopenSettleDelay = 10 * time.Millisecond
+			s.KeepalivePeriod = 0
+			s.StallTimeout = 0
+
+			var gotErr string
+			s.OnVoiceError = func(reason string) { gotErr = reason }
+			done := make(chan time.Duration, 1)
+			s.OnVoiceResult = func(_ []byte, d time.Duration, handsFree bool) {
+				if !handsFree {
+					t.Errorf("expected handsFree=true")
+				}
+				done <- d
+			}
+
+			s.HandleControl([]byte{0x0B, 0x01, 0x00, 0x02, 0x03, 0x00, 0xA0})
+			// Genuine A0 / FW 26.2 sends AUDIO_START (0x04, interaction=0x03) first,
+			// followed shortly by companion START_SEARCH (0x08) for the same press.
+			s.HandleControl([]byte{0x04, 0x03, 0x02, 0x10})
+			s.HandleControl([]byte{0x08})
+			if len(commands) != 0 {
+				t.Fatalf("companion 0x08 must not trigger MIC_CLOSE, got %x", <-commands)
+			}
+			if gotErr != "" {
+				t.Fatalf("unexpected voice error on companion 0x08: %s", gotErr)
+			}
+
+			// Short tap release emits AUDIO_STOP -> must reopen hands-free via MIC_OPEN 0C 00
+			s.HandleControl([]byte{0x00, 0x02})
+			select {
+			case cmd := <-commands:
+				if len(cmd) != 2 || cmd[0] != 0x0C || cmd[1] != 0x00 {
+					t.Fatalf("expected MIC_OPEN 0C 00, got %x", cmd)
+				}
+			case <-time.After(500 * time.Millisecond):
+				t.Fatal("timed out waiting for hands-free MIC_OPEN")
+			}
+
+			// Remote opens host stream and streams audio; second press (0x08) closes cleanly
+			s.HandleControl([]byte{0x04, 0x00, 0x02, 0x00})
+			s.HandleAudio(make([]byte, 160))
+			s.HandleControl([]byte{0x08})
+			select {
+			case dur := <-done:
+				if dur != 20*time.Millisecond {
+					t.Fatalf("got %v, want 20ms", dur)
+				}
+			case <-time.After(time.Second):
+				t.Fatal("timed out waiting for hands-free result")
+			}
+		})
+	}
+}

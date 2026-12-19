@@ -290,7 +290,7 @@ type Daemon struct {
 
 func NewDaemon(version, configPath string, cfg Config) *Daemon {
 	if version == "" {
-		version = "v1.0.5"
+		version = "v1.0.6"
 	}
 	cfg = cfg.WithDefaults(filepath.Dir(configPath))
 	logPath, mirrorPath := resolveLogPaths(cfg.DataDir)
@@ -1000,8 +1000,9 @@ func (d *Daemon) connectDeviceLocked(ctx context.Context, target PairedDevice, m
 		return err
 	}
 
-	// Only reserve time for an RPA rotation scan if the peer actually uses a Resolvable Private Address.
-	mayRotateRPA := addr.IsResolvablePrivate()
+	// Only reserve time for an RPA rotation scan if the peer actually uses a random Resolvable Private Address.
+	// Public MAC addresses (addrType == ble.AddrPublic) never rotate even if their MSB falls in 0x40..0x7F.
+	mayRotateRPA := addrType != ble.AddrPublic && addr.IsResolvablePrivate()
 	if keys, ok := d.keyStore.Get(addr); ok && keys.IRKHex != "" && addrType != ble.AddrPublic {
 		mayRotateRPA = true
 	}
@@ -1023,7 +1024,7 @@ func (d *Daemon) connectDeviceLocked(ctx context.Context, target PairedDevice, m
 	link, err := connect(attemptCtx, addr, addrType)
 	attemptCancel()
 	if err != nil && mayRotateRPA && isRetryableConnectTimeout(err) && connCtx.Err() == nil {
-		if altAddr, altType, found := d.findRotatedPeerAddr(connCtx, addr, name); found {
+		if altAddr, altType, found := d.findRotatedPeerAddr(connCtx, addr); found {
 			d.logger.Logf("[BT] Connect %s timed out, retrying resolved RPA %s", addr.String(), altAddr.String())
 			link, err = hci.Connect(connCtx, altAddr, altType)
 			if err == nil {
@@ -1074,7 +1075,7 @@ func isRetryableConnectTimeout(err error) bool {
 	return false
 }
 
-func (d *Daemon) findRotatedPeerAddr(ctx context.Context, target ble.Addr, targetName string) (ble.Addr, uint8, bool) {
+func (d *Daemon) findRotatedPeerAddr(ctx context.Context, target ble.Addr) (ble.Addr, uint8, bool) {
 	d.stateMu.Lock()
 	hci := d.hci
 	if hci == nil || d.scanning {
@@ -1104,18 +1105,17 @@ func (d *Daemon) findRotatedPeerAddr(ctx context.Context, target ble.Addr, targe
 		if found {
 			return
 		}
-		if idAddr, _, ok := d.keyStore.ResolveIdentity(rep.Address); ok && idAddr == target {
-			matched = rep.Address
-			matchedType = rep.AddressType
-			found = true
-			cancel()
-			return
-		}
-		if targetName != "" && rep.Name != "" && strings.EqualFold(rep.Name, targetName) && g9n9n.IsCandidateName(rep.Name) {
-			matched = rep.Address
-			matchedType = rep.AddressType
-			found = true
-			cancel()
+		// Only match a rotated peer via cryptographic IRK identity resolution.
+		// Never fall back to advertising name matching, which would hijack a different
+		// remote sharing the same generic name (e.g. "Chromecast Remote").
+		if rep.AddressType != ble.AddrPublic {
+			if idAddr, _, ok := d.keyStore.ResolveIdentity(rep.Address); ok && idAddr == target {
+				matched = rep.Address
+				matchedType = rep.AddressType
+				found = true
+				cancel()
+				return
+			}
 		}
 	})
 	return matched, matchedType, found
