@@ -894,7 +894,8 @@ function PanelDialog:onSwitchTab(next_tab)
     self.selected_key = nil
     self.active_tab = next_tab
     self:rebuildLayout()
-    Refresh.on_tab_switch(self, true)
+    -- The panel covers the screen. Leave ghosting cleanup to exit or manual refresh.
+    self:refreshScreen("ui", false)
 end
 
 function PanelDialog:onPageDelta(delta)
@@ -1586,7 +1587,10 @@ function PanelDialog:buildDeviceRow(dev, inner_w, row_h)
     local left_w = math.max(100, inner_w - right_w - Theme.dp(10))
     local bullet = dev.connected and "◉" or (dev.paired and "●" or "○")
     local rec = (not dev.paired and dev.is_g9n9n) and "  ★推荐 G9N9N" or ""
-    local line1 = string.format("%s %s%s", bullet, dev.name, rec)
+    local bold = dev.connected or dev.is_g9n9n
+    local marker = Widgets.label(bullet, 14, bold, Theme.color.ink)
+    local indent = marker:getSize().w + Theme.dp(5)
+    local text_w = math.max(1, left_w - indent)
     local sub_tag
     local batt_badge
     if dev.paired then
@@ -1606,27 +1610,28 @@ function PanelDialog:buildDeviceRow(dev, inner_w, row_h)
     else
         sub_tag = string.format("未配对 · 信号 %d dBm", tonumber(dev.rssi) or 0)
     end
-    local line2 = string.format("   %s · %s", dev.address, sub_tag)
 
-    local line1_widget
+    local badge_gap = Theme.dp(6)
+    local badge_w = batt_badge and (badge_gap + batt_badge:getSize().w) or 0
+    local title = HorizontalGroup:new{
+        align = "center",
+        marker,
+        Widgets.hspace(5),
+        Widgets.label(dev.name .. rec, 14, bold, Theme.color.ink, math.max(1, text_w - badge_w)),
+    }
     if batt_badge then
-        local badge_w = batt_badge:getSize().w + Theme.dp(6)
-        local title_max_w = math.max(60, left_w - badge_w)
-        line1_widget = HorizontalGroup:new{
-            align = "center",
-            Widgets.label(line1, 14, dev.connected or dev.is_g9n9n, Theme.color.ink, title_max_w),
-            Widgets.hspace(6),
-            batt_badge,
-        }
-    else
-        line1_widget = Widgets.label(line1, 14, dev.connected or dev.is_g9n9n, Theme.color.ink, left_w)
+        title[#title + 1] = HorizontalSpan:new{ width = badge_gap }
+        title[#title + 1] = batt_badge
     end
 
     local text_col = VerticalGroup:new{
         align = "left",
-        line1_widget,
+        title,
         Widgets.vspace(2),
-        Widgets.label(line2, 11, false, Theme.color.muted, left_w),
+        HorizontalGroup:new{
+            HorizontalSpan:new{ width = indent },
+            Widgets.label(sub_tag, 11, false, Theme.color.muted, text_w),
+        },
     }
 
     local left_box = CenterContainer:new{

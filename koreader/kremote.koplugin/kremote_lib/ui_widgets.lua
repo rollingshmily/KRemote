@@ -4,6 +4,7 @@
 -- 确保嵌套于任意容器布局中触摸热区 100% 准确。
 
 local CenterContainer = require("ui/widget/container/centercontainer")
+local Font = require("ui/font")
 local FrameContainer = require("ui/widget/container/framecontainer")
 local Geom = require("ui/geometry")
 local GestureRange = require("ui/gesturerange")
@@ -85,43 +86,34 @@ function Widgets.vspace(dp_val)
 end
 
 function Widgets.battery_badge(level)
-    local pct = math.floor(tonumber(level) or 0)
-    if pct < 0 then pct = 0 elseif pct > 100 then pct = 100 end
-    local num_widget = Widgets.label(tostring(pct), 11, true, Theme.color.ink)
-    local num_sz = num_widget:getSize()
-    local body_w = math.max(Theme.dp(26), num_sz.w + Theme.dp(8))
-    local body_h = math.max(Theme.dp(15), num_sz.h + Theme.dp(2))
-    local body = FrameContainer:new{
-        bordersize = math.max(1, Theme.dp(1.5)),
-        radius = Theme.dp(4),
-        padding = 0,
-        margin = 0,
-        color = Theme.color.ink,
-        background = Theme.color.paper,
-        CenterContainer:new{
-            dimen = Geom:new{ w = body_w, h = body_h },
-            num_widget,
-        },
+    local pct = math.max(0, math.min(100, math.floor(tonumber(level) or 0)))
+    -- Use a consistent bold numeral face and a fixed silhouette at every level.
+    local digits = TextWidget:new{
+        text = tostring(pct),
+        face = Font:getFace("tfont", pct == 100 and 10 or 11),
+        fgcolor = Theme.color.paper,
     }
-    local nub_w = math.max(2, Theme.dp(2.5))
-    local nub_h = math.max(6, math.floor(body_h * 0.45))
-    local nub = FrameContainer:new{
-        bordersize = 0,
-        radius = math.max(1, Theme.dp(1)),
-        padding = 0,
-        margin = 0,
-        background = Theme.color.ink,
-        CenterContainer:new{
-            dimen = Geom:new{ w = nub_w, h = nub_h },
-            HorizontalSpan:new{ width = nub_w },
-        },
+    local w, h = Theme.dp(22.5), Theme.dp(12)
+    local radius = Theme.dp(3.5)
+    local gap, cap_w, cap_h = Theme.dp(1), Theme.dp(1.75), Theme.dp(4)
+    local fill = math.floor(w * pct / 100 + 0.5)
+    local badge = CenterContainer:new{
+        dimen = Geom:new{ w = w + gap + cap_w, h = h },
+        digits,
     }
-    return HorizontalGroup:new{
-        align = "center",
-        body,
-        HorizontalSpan:new{ width = math.max(1, Theme.dp(1)) },
-        nub,
-    }
+    function badge:paintTo(bb, x, y)
+        bb:paintRoundedRect(x, y, w, h, Theme.color.ink, radius)
+        -- Tint only the empty portion before painting the white digits.
+        if fill < w and bb.lightenRect then
+            bb:lightenRect(x + fill, y, w - fill, h, 0.32)
+        end
+        local cx, cy = x + w + gap, y + math.floor((h - cap_h) / 2)
+        bb:paintRoundedRect(cx, cy, cap_w, cap_h, Theme.color.muted, math.floor(cap_w / 2))
+        bb:paintRect(cx, cy, math.ceil(cap_w / 2), cap_h, Theme.color.muted)
+        local size = digits:getSize()
+        digits:paintTo(bb, x + math.floor((w - size.w) / 2), y + math.floor((h - size.h) / 2))
+    end
+    return badge
 end
 
 -- Guard Color cdata comparisons: in LuaJIT `cdata == nil` invokes __eq and crashes.

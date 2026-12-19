@@ -1,6 +1,6 @@
 -- KRemote 墨水屏防残影智能刷新策略（移植自 Weink Refresh 策略）
 --
--- 日常交互一律采用局部 "ui" 刷新，面板关闭或达到累计阈值时才发 "flashui"（尊重系统 avoid_flashing_ui），
+-- 面板切页直接使用 "ui"，不计入闪刷阈值。退出时的 "flashui" 尊重系统 avoid_flashing_ui，
 -- 严格保留 "full" 给用户手动点击「全刷清残影」。
 
 local UIManager = require("ui/uimanager")
@@ -115,20 +115,6 @@ function Refresh.on_close(widget, opts)
     else
         UIManager:setDirty("all", mode)
     end
-    return mode
-end
-
-function Refresh.on_tab_switch(widget, changed)
-    if not widget then
-        return "ui"
-    end
-    local mode = "ui"
-    if changed then
-        mode = Refresh.next_mode({ weight = "light" })
-    end
-    UIManager:setDirty(widget, function()
-        return mode, widget.dimen
-    end)
     return mode
 end
 

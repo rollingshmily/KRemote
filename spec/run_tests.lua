@@ -561,6 +561,79 @@ end
 -- 2. 交互验证：Tab 切换、Kproxy 一键联动、圆角弹窗分页、胶囊浮层、生命周期
 -- ---------------------------------------------------------------------------
 mock_screen_w, mock_screen_h, mock_scale = 1264, 1680, 2.0
+do
+    local Widgets = require("kremote_lib/ui_widgets")
+    local full = Widgets.battery_badge(100):getSize()
+    check(full.h <= 12 * mock_scale, "battery stays below the 14sp device title size")
+    local empty_w, body_w
+    local bb = setmetatable({
+        paintRoundedRect = function(_, x, _, w) if x == 0 then body_w = w end end,
+        lightenRect = function(_, _, _, w) empty_w = w end,
+    }, { __index = mock_bb })
+    for _, level in ipairs({ 0, 7, 50, 96, 100 }) do
+        local badge = Widgets.battery_badge(level)
+        local size = badge:getSize()
+        check(size.w == full.w and size.h == full.h and size.w > size.h * 1.8,
+            "battery keeps its horizontal silhouette at " .. level)
+        check(badge[1].text == tostring(level) and badge[1].fgcolor == 0xFF,
+            "battery uses white digits without a percent sign")
+        empty_w = 0
+        badge:paintTo(bb, 0, 0)
+        check(math.abs(empty_w - body_w * (100 - level) / 100) <= 0.5,
+            "battery shade reflects the remaining charge")
+    end
+
+    local st = mock_backend.getStatus()
+    local dev = { address = st.device_address, name = st.device_name, connected = true, paired = true }
+    local target
+    local dialog = { running = true, status = st, onConnectDevice = function(_, addr) target = addr end }
+    local function visibleText(widget)
+        local text = widget.text or ""
+        for _, child in ipairs(widget) do text = text .. visibleText(child) end
+        return text
+    end
+    local function deviceRow(status, battery)
+        local row = PanelDialog.buildDeviceRow(dialog, dev, 960, 104)
+        local text = visibleText(row)
+        check(not text:find(dev.address, 1, true) and text:find(status, 1, true),
+            "device row hides the MAC and preserves " .. status)
+        check((text:find("92", 1, true) ~= nil) == battery, "only show known charge on the connected remote")
+        return collectTapCells(row)
+    end
+    deviceRow("已连接 ·", true)
+    st.battery_level = -1
+    deviceRow("已连接 ·", false)
+    dev.connected, st.battery_level = false, 92
+    deviceRow("已配对 ·", false)["dev_conn:" .. dev.address]:onTapKRemoteCell()
+    check_eq(target, dev.address, "connection still targets the hidden address")
+    dev.paired, dev.rssi = false, -65
+    deviceRow("未配对 · 信号 -65 dBm", false)
+end
+do
+    local tabs = plugin:openPanel()
+    local function expectRefresh(action, expected, message)
+        local before = #dirty_calls
+        action()
+        check_eq(#dirty_calls - before, 1, message .. " queues one repaint")
+        local mode = dirty_calls[#dirty_calls].m
+        if type(mode) == "function" then mode = mode() end
+        check_eq(mode, expected, message)
+    end
+    -- Cross several of the old six-point flash thresholds.
+    for cycle = 1, 10 do
+        for _, name in ipairs({ "voice", "ai", "keys", "devices" }) do
+            local cell = collectTapCells(tabs)["tab:" .. name]
+            expectRefresh(function() cell:onTapKRemoteCell() end, "ui",
+                "non-flashing tab switch " .. cycle .. " to " .. name)
+            check_eq(tabs.active_tab, name, "tab selection changed")
+        end
+    end
+    expectRefresh(function() tabs:onClose() end, "flashui", "clean up ghosting on panel exit")
+    local manual = plugin:openPanel()
+    expectRefresh(function() collectTapCells(manual).bot_full_refresh:onTapKRemoteCell() end,
+        "full", "manual full refresh still works")
+    manual:onClose()
+end
 local panel = plugin:openPanel()
 panel:paintTo(mock_bb, 0, 0)
 do
