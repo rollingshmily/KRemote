@@ -46,5 +46,17 @@ jobs:
           fi
           printf '\n[对应版本源码](https://github.com/%s/tree/%s) · [AGPL-3.0](https://github.com/%s/blob/%s/LICENSE)\n' \
             "$GITHUB_REPOSITORY" "$GITHUB_SHA" "$GITHUB_REPOSITORY" "$GITHUB_SHA" >> "$RUNNER_TEMP/notes.md"
-          gh release create "$TAG" "$zip" "$zip.sha256" --target "$GITHUB_SHA" \
+          python3 - "$TAG" "$zip" "$zip.sha256" "$RUNNER_TEMP/notes.md" "$RUNNER_TEMP/latest.json" <<'PY'
+          import json, pathlib, sys
+          tag, zip_name, sha_file, notes_file, out_file = sys.argv[1:6]
+          digest = pathlib.Path(sha_file).read_text().strip().split()[0].lower()
+          body = pathlib.Path(notes_file).read_text().strip()
+          pathlib.Path(out_file).write_text(json.dumps({
+              "tag_name": tag,
+              "body": body,
+              "asset": zip_name,
+              "digest": "sha256:" + digest,
+          }, ensure_ascii=False, indent=2) + "\n")
+          PY
+          gh release create "$TAG" "$zip" "$zip.sha256" "$RUNNER_TEMP/latest.json" --target "$GITHUB_SHA" \
             --title "KRemote $TAG" --notes-file "$RUNNER_TEMP/notes.md"

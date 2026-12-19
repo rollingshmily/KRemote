@@ -130,6 +130,7 @@ var (
 	UUIDModelNumber          = UUID16(0x2A24)
 	UUIDFirmwareRevision     = UUID16(0x2A26)
 	UUIDHardwareRevision     = UUID16(0x2A27)
+	UUIDSoftwareRevision     = UUID16(0x2A28)
 	UUIDPnPID                = UUID16(0x2A50)
 	UUIDBatteryService       = UUID16(0x180F)
 	UUIDBatteryLevel         = UUID16(0x2A19)

@@ -19,15 +19,18 @@
 
 ## 3. G9N9N HID 与 ATVV 语音协议 (`internal/g9n9n`)
 
-### 3.1 G9N9N 全批次 HID 按键兼容性
-- **`0x0110 / 26.2`（原生完全版）**: Report ID `1`，索引描述符 `IndexedConsumerDescriptor`，Notification 负载 2 字节索引。
-- **`26.7 / 26.0`（短报文批次）**: Notification 负载为 1 字节或 2 字节索引（在部分 OS 原生栈会被丢弃，用户态直接解析无任何障碍）。
-- **`0x011B`（杰理兼容版）**: Report ID `2`，Notification 负载为 16-bit 小端 Consumer Usage（如 `0x0042` 上键）。
+### 3.1 G9N9N 全批次 HID 按键与固件特征
+- **`0x0110 / A0 26.2`、`A0 26.7-JP`（原装全功能版）**: Report ID `1`，索引描述符 `IndexedConsumerDescriptor`，Notification 负载 2 字节或 1 字节索引；支持按住说话（>60s）与单点免提。
+- **`0x0110 / A3 26.5`（15 秒长按上限版）**: 按住说话受固件 ~15 秒硬上限约束；点按免提忽略 `0C 00`，需回退 Capture 模式 `0C 01`（应答 `04 03 02 <sid>` 延迟可达 ~1.5s），且主机打开的免提流在 `MIC_CLOSE` / `MIC_EXTEND` 中固定寻址流 `0x00`。
+- **`0x0110 / A3 26.0`、`A0 26.6-GLOBAL`（1B 短包批次）**: 普通键 Notification 负载为 1 字节索引（用户态 GATT HID 直接解析）；短按跳过 `0x08` 直发 `04 03 02 <sid> -> 00 02`，主机在 `AUDIO_STOP` 后等待 `120ms` 释放音频 DMA 再下发 `MIC_OPEN`。
+- **`0x0110 / A0 26.7-GLOBAL`（拒绝主机开麦版）**: 1 字节短包；对全部主机 `MIC_OPEN` 变体均返回 `0C 0F FF` 拒绝开麦，自动锁定为纯「按住说话」。
+- **`0x011B`（杰理兼容版 `hid_mouse`）**: Report ID `2`，Notification 负载为 16-bit 小端 Consumer Usage（如 `0x0042` 上键）；锁定为「按住说话」。
+- **`0x0105 / ZTKA-IR57`（泰凌微 `18D1:9451`）**: `FW V3.4.2.1` 为紧凑 2B/6B 按键报告 + 8kHz 带内 6B 帧头 ADPCM；`FW 26.5`（GY3LE 外壳）无音频流，自动标为无语音遥控。
 
 ### 3.2 Google ATVV (`AB5E0001-5A21-4F05-BC7D-AF01F617B664`)
-- `Transmit` (`AB5E0002-...`): 主机下发 `GET_CAPS` (`0A 01 00 00 03 03`)、`MIC_OPEN` (`0C 00`)、`MIC_CLOSE` (`0D <sessionID>`)、`MIC_EXTEND` (`0E <sessionID>`，每 10 秒保活)。
-- `Audio` (`AB5E0003-...`): 外设推送 16kHz 4-bit **High-nibble-first IMA-ADPCM** 流，经因果二项 FIR 滤波 + 数字增益封装为 44 字节头 PCM16LE WAV。
-- `Control` (`AB5E0004-...`): 处理 `0x0B` (Caps)、`0x08` (Start Search)、`0x04` (Audio Start)、`0x0A` (Audio Sync)、`0x00` (Audio Stop)、`0x0C` (Mic Refused)，并附带 2.5 秒音频断流看门狗兜底静默断流批次。
+- `Transmit` (`AB5E0002-...`): 主机下发 `GET_CAPS` (`0A 01 00 00 03 03`)、`MIC_OPEN` (`0C 00` Playback / `0C 01` Capture 自动回退与连接级记忆)、`MIC_CLOSE` (`0D <sessionID>`，主机开麦流固定 `0x00`)、`MIC_EXTEND` (`0E <sessionID>`，每 10 秒保活)。
+- `Audio` (`AB5E0003-...`): 外设推送 16kHz / 8kHz 4-bit **High-nibble-first IMA-ADPCM** 流，经因果二项 FIR 滤波 + 数字增益封装为 44 字节头 PCM16LE WAV。
+- `Control` (`AB5E0004-...`): 处理 `0x0B` (Caps)、`0x08` (Start Search)、`0x04` (Audio Start)、`0x0A` (Audio Sync)、`0x00` (Audio Stop)、`0x0C` (Mic Refused)，并附带 **2 秒**音频断流看门狗兜底静默断流或固件采集卡死批次。
 
 ## 4. 本地通信端口
 

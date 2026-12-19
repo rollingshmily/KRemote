@@ -88,6 +88,10 @@ var fonts = map[string]fontPackage{
 }
 
 func installFont(client *http.Client, root, id string) (Result, error) {
+	return installFontWithMirrors(client, []Mirror{DirectMirror}, root, id)
+}
+
+func installFontWithMirrors(client *http.Client, mirrors []Mirror, root, id string) (Result, error) {
 	pkg, ok := fonts[id]
 	if !ok {
 		return Result{}, errors.New("未知的字体")
@@ -98,15 +102,21 @@ func installFont(client *http.Client, root, id string) (Result, error) {
 	if filepath.Base(plugins) != "plugins" || err != nil || !st.IsDir() {
 		return Result{}, errors.New("找不到 KOReader 的 fonts 目录，请检查插件安装位置。")
 	}
-	if err := downloadFont(client, dir, pkg); err != nil {
+	src, err := downloadFontWithMirrors(client, mirrors, dir, pkg)
+	if err != nil {
 		return Result{}, err
 	}
-	return Result{Font: id}, nil
+	return Result{Font: id, Source: src}, nil
 }
 
 func downloadFont(client *http.Client, dir string, pkg fontPackage) error {
+	_, err := downloadFontWithMirrors(client, []Mirror{DirectMirror}, dir, pkg)
+	return err
+}
+
+func downloadFontWithMirrors(client *http.Client, mirrors []Mirror, dir string, pkg fontPackage) (string, error) {
 	if _, err := os.Lstat(filepath.Join(dir, pkg.font.name)); !os.IsNotExist(err) {
-		return fmt.Errorf("已有同名文件或无法访问 %s，未覆盖原文件。", pkg.font.name)
+		return "", fmt.Errorf("已有同名文件或无法访问 %s，未覆盖原文件。", pkg.font.name)
 	}
 	// If a user removed just the font, reuse only unchanged license files.
 	var pending []fontAsset
@@ -121,44 +131,56 @@ func downloadFont(client *http.Client, dir string, pkg fontPackage) error {
 			continue
 		}
 		if err != nil || !existing.Mode().IsRegular() || existing.Size() != doc.size {
-			return errors.New("许可文件同名冲突，未覆盖原文件。")
+			return "", errors.New("许可文件同名冲突，未覆盖原文件。")
 		}
 		b, err := os.ReadFile(file)
 		if err != nil || fmt.Sprintf("%x", sha256.Sum256(b)) != doc.sha {
-			return errors.New("许可文件同名冲突，未覆盖原文件。")
+			return "", errors.New("许可文件同名冲突，未覆盖原文件。")
 		}
 	}
 	stage, err := os.MkdirTemp(dir, ".download-")
 	if err != nil {
-		return errors.New("无法写入 KOReader 字体目录。")
+		return "", errors.New("无法写入 KOReader 字体目录。")
 	}
 	defer os.RemoveAll(stage)
+	var usedSource string
 	for _, doc := range pending {
 		if doc.url == "" {
 			continue
 		} // Included in the verified archive.
-		if err := fetchFontAsset(client, stage, doc, 0); err != nil {
-			return err
+		src, err := fetchFontAssetWithMirrors(client, mirrors, stage, doc, 0)
+		if err != nil {
+			return "", err
 		}
+		usedSource = src
 	}
 	if pkg.archive != nil {
-		if err := fetchFontAsset(client, stage, *pkg.archive, pkg.deflateOffset); err != nil {
-			return err
+		src, err := fetchFontAssetWithMirrors(client, mirrors, stage, *pkg.archive, pkg.deflateOffset)
+		if err != nil {
+			return "", err
 		}
+		usedSource = src
 		if err := extractFont(stage, pkg); err != nil {
-			return err
+			return "", err
 		}
-	} else if err := fetchFontAsset(client, stage, pkg.font, 0); err != nil {
-		return err
+	} else {
+		src, err := fetchFontAssetWithMirrors(client, mirrors, stage, pkg.font, 0)
+		if err != nil {
+			return "", err
+		}
+		usedSource = src
 	}
 	// FAT on Kindle does not support hard links. Publish exclusively so a
 	// concurrent download or a user's own file can never be overwritten.
 	for _, doc := range pending {
 		if err := publishAsset(stage, dir, doc); err != nil {
-			return err
+			return "", err
 		}
 	}
-	return publishAsset(stage, dir, pkg.font)
+	if err := publishAsset(stage, dir, pkg.font); err != nil {
+		return "", err
+	}
+	return usedSource, nil
 }
 
 func publishAsset(stage, dir string, a fontAsset) error {
@@ -252,8 +274,24 @@ func extractMicroHei(stage, archive string, pkg fontPackage) error {
 	return nil
 }
 
-func fetchFontAsset(client *http.Client, stage string, a fontAsset, offset int64) error {
-	req, err := http.NewRequest(http.MethodGet, a.url, nil)
+func fetchFontAssetWithMirrors(client *http.Client, mirrors []Mirror, stage string, a fontAsset, offset int64) (string, error) {
+	candidates := candidateAssetURLs(mirrors, a.url)
+	var lastErr error
+	for _, cand := range candidates {
+		err := fetchSingleFontURL(client, stage, a, cand.url, offset)
+		if err == nil {
+			return cand.source, nil
+		}
+		lastErr = err
+	}
+	if lastErr != nil {
+		return "", lastErr
+	}
+	return "", errors.New("无法访问字体下载源，请检查网络和系统时间。")
+}
+
+func fetchSingleFontURL(client *http.Client, stage string, a fontAsset, targetURL string, offset int64) error {
+	req, err := http.NewRequest(http.MethodGet, targetURL, nil)
 	if err != nil {
 		return errors.New("字体下载地址无效。")
 	}
@@ -282,7 +320,8 @@ func fetchFontAsset(client *http.Client, stage string, a fontAsset, offset int64
 }
 
 func verifyAsset(stage string, a fontAsset, r io.Reader) error {
-	f, err := os.OpenFile(filepath.Join(stage, a.name), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	dst := filepath.Join(stage, a.name)
+	f, err := os.OpenFile(dst, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if err != nil {
 		return errors.New("无法写入字体目录。")
 	}
@@ -290,9 +329,11 @@ func verifyAsset(stage string, a fontAsset, r io.Reader) error {
 	n, err := io.Copy(io.MultiWriter(f, h), io.LimitReader(r, a.size+1))
 	closeErr := f.Close()
 	if err != nil || closeErr != nil {
+		os.Remove(dst)
 		return errors.New("下载中断，请检查网络和剩余空间。")
 	}
 	if n != a.size || fmt.Sprintf("%x", h.Sum(nil)) != a.sha {
+		os.Remove(dst)
 		return fmt.Errorf("%s 校验失败，未安装字体。", a.name)
 	}
 	return nil

@@ -128,14 +128,17 @@ type ATVVSession struct {
 	OnVoiceError     func(reason string)
 	Logf             func(string, ...any)
 
-	Jieli011B       bool
-	CompatHoldOnly  bool
-	Mode            VoiceMode
-	MinDuration     time.Duration
-	MaxDuration     time.Duration
-	KeepalivePeriod time.Duration
-	StallTimeout    time.Duration
-	HoldThreshold   time.Duration
+	Jieli011B                bool
+	CompatHoldOnly           bool
+	Mode                     VoiceMode
+	MinDuration              time.Duration
+	MaxDuration              time.Duration
+	KeepalivePeriod          time.Duration
+	StallTimeout             time.Duration
+	HoldThreshold            time.Duration
+	ReopenSettleDelay        time.Duration
+	CaptureOpenFallbackDelay time.Duration
+	HostOpenAnswerWindow     time.Duration
 
 	mu                    sync.Mutex
 	caps                  ATVVCapabilities
@@ -147,6 +150,10 @@ type ATVVSession struct {
 	awaitingReopen        bool
 	captureRequested      bool
 	playbackFallbackTried bool
+	prefersCaptureMode    bool
+	micOpenRejected       bool
+	hostOpenSentAt        time.Time
+	hostOpenedStream      bool
 	searchPressedAt       time.Time
 	cancelUntil           time.Time
 	draining              bool
@@ -181,14 +188,17 @@ func NewATVVSession(writeControl func([]byte) error, logf func(string, ...any)) 
 		logf = func(string, ...any) {}
 	}
 	return &ATVVSession{
-		WriteControl:    writeControl,
-		Logf:            logf,
-		Mode:            VoiceModeSmartToggle,
-		MinDuration:     300 * time.Millisecond,
-		MaxDuration:     120 * time.Second,
-		KeepalivePeriod: 10 * time.Second,
-		StallTimeout:    3000 * time.Millisecond,
-		HoldThreshold:   700 * time.Millisecond,
+		WriteControl:             writeControl,
+		Logf:                     logf,
+		Mode:                     VoiceModeSmartToggle,
+		MinDuration:              300 * time.Millisecond,
+		MaxDuration:              120 * time.Second,
+		KeepalivePeriod:          10 * time.Second,
+		StallTimeout:             2000 * time.Millisecond,
+		HoldThreshold:            700 * time.Millisecond,
+		ReopenSettleDelay:        120 * time.Millisecond,
+		CaptureOpenFallbackDelay: 1000 * time.Millisecond,
+		HostOpenAnswerWindow:     1500 * time.Millisecond,
 		caps: ATVVCapabilities{
 			Version:       0x0100,
 			Codecs:        0x02,
@@ -242,6 +252,30 @@ func (s *ATVVSession) effectiveModeLocked() VoiceMode {
 	return s.Mode
 }
 
+// commandSessionIDLocked returns the stream ID for MIC_CLOSE and MIC_EXTEND.
+// Per ATVV v1.0 spec (and verified on G9N9N A3 / FW 26.5), streams opened by host
+// MIC_OPEN must be addressed as 0x00 even when AUDIO_START reported a non-zero ID.
+func (s *ATVVSession) commandSessionIDLocked() uint8 {
+	if s.hostOpenedStream && s.caps.Version >= 0x0100 {
+		return 0x00
+	}
+	return s.sessionID
+}
+
+func (s *ATVVSession) isAnswerToHostOpenLocked(interaction uint8) bool {
+	if !s.awaitingReopen || s.reopenDelayTimer != nil {
+		return false
+	}
+	if interaction != 0x03 {
+		return true
+	}
+	win := s.HostOpenAnswerWindow
+	if win <= 0 {
+		win = 1500 * time.Millisecond
+	}
+	return s.captureRequested && !s.hostOpenSentAt.IsZero() && time.Since(s.hostOpenSentAt) <= win
+}
+
 // NotifyVoiceKeyEdge informs ATVV about the physical HID voice key press/release for smart toggle detection.
 func (s *ATVVSession) NotifyVoiceKeyEdge(pressed bool) {
 	s.mu.Lock()
@@ -277,7 +311,7 @@ func (s *ATVVSession) ToggleMappedMicrophone() error {
 	s.mu.Lock()
 	if s.isCompatHoldOnlyLocked() {
 		s.mu.Unlock()
-		return fmt.Errorf("当前兼容款遥控器不支持单点免提，请按住语音键说话")
+		return fmt.Errorf("当前遥控器批次不支持单点免提，请按住语音键说话")
 	}
 	if s.shutdown || !s.capsConfirmed || s.caps.Version < 0x0100 {
 		s.mu.Unlock()
@@ -296,6 +330,7 @@ func (s *ATVVSession) ToggleMappedMicrophone() error {
 		s.stopTimersLocked()
 		s.mappedMic, s.awaitingReopen, s.handsFreeReopened = false, false, false
 		s.micOpened, s.streaming, s.captureRequested = false, false, false
+		s.hostOpenSentAt, s.hostOpenedStream, s.micOpenRejected = time.Time{}, false, false
 		s.waitPhysicalStart, s.closingBoundary = true, true
 		s.closingSID, s.closingAt = 0, time.Now()
 		s.mappedCancelUntil = s.closingAt.Add(800 * time.Millisecond)
@@ -317,10 +352,14 @@ func (s *ATVVSession) ToggleMappedMicrophone() error {
 	}
 	started := time.Now()
 	caps := s.caps
+	useCapture := s.prefersCaptureMode
 	s.searchPressedAt = started
 	s.sessionID = 0
 	s.mappedMic, s.micOpened, s.handsFreeReopened, s.awaitingReopen = true, true, true, true
 	s.playbackFallbackTried = false
+	s.micOpenRejected = false
+	s.hostOpenSentAt = time.Time{}
+	s.hostOpenedStream = false
 	s.audioReceived, s.waitPhysicalStart = false, false
 	s.cancelUntil = time.Time{}
 	s.decoder.Reset()
@@ -330,7 +369,7 @@ func (s *ATVVSession) ToggleMappedMicrophone() error {
 	if s.OnVoicePreparing != nil {
 		s.OnVoicePreparing()
 	}
-	s.sendHandsFreeOpen(caps, started, false)
+	s.sendHandsFreeOpen(caps, started, useCapture)
 	return nil
 }
 
@@ -369,6 +408,19 @@ func (s *ATVVSession) HandleControl(data []byte) {
 		}
 		if s.streaming || s.micOpened || s.awaitingReopen {
 			// Second press in toggle / smart_toggle mode closes the mic.
+			// If MIC_OPEN is still waiting inside the 120ms settle window, cancel cleanly without transmitting.
+			if s.awaitingReopen && s.reopenDelayTimer != nil && !s.streaming {
+				s.stopTimersLocked()
+				s.micOpened, s.awaitingReopen, s.handsFreeReopened, s.mappedMic = false, false, false, false
+				s.hostOpenSentAt, s.hostOpenedStream, s.micOpenRejected = time.Time{}, false, false
+				s.searchPressedAt = time.Time{}
+				s.abortCaptureLocked()
+				s.mu.Unlock()
+				if s.OnVoiceCancelled != nil {
+					s.OnVoiceCancelled()
+				}
+				return
+			}
 			s.awaitingReopen = false
 			if !s.streaming {
 				s.handsFreeReopened = false
@@ -381,6 +433,8 @@ func (s *ATVVSession) HandleControl(data []byte) {
 		s.micOpened = true
 		s.handsFreeReopened = false
 		s.awaitingReopen = false
+		s.hostOpenSentAt = time.Time{}
+		s.hostOpenedStream = false
 		s.searchPressedAt = time.Now()
 		s.cancelUntil = time.Time{}
 		caps := s.caps
@@ -414,7 +468,8 @@ func (s *ATVVSession) HandleControl(data []byte) {
 		// this boundary must never be appended to the host-opened recording.
 		// This remote uses session 0 for a host-opened mic. A capture
 		// acknowledgement can have the same reason as a physical button.
-		hostAck := s.awaitingReopen && s.reopenDelayTimer == nil && len(data) >= 4 && incomingSID == 0
+		answersHostOpen := s.isAnswerToHostOpenLocked(incomingInteraction)
+		hostAck := answersHostOpen && len(data) >= 4 && incomingSID == 0
 		if s.Jieli011B && s.handsFreeReopened && !hostAck && (incomingInteraction == 0x03 ||
 			(s.streaming && !s.awaitingReopen && len(data) >= 4 && incomingSID != s.sessionID)) {
 			sid := incomingSID
@@ -436,6 +491,32 @@ func (s *ATVVSession) HandleControl(data []byte) {
 			})
 			return
 		}
+		// If a physical second press (interaction=0x03) arrives during the 120ms settle window
+		// or while awaiting a Playback (0C 00) answer, cancel the pending hands-free reopen.
+		if s.awaitingReopen && !answersHostOpen {
+			hadDispatch := s.reopenDelayTimer == nil
+			ver := s.caps.Version
+			sid := incomingSID
+			s.stopTimersLocked()
+			s.awaitingReopen, s.handsFreeReopened, s.micOpened, s.mappedMic = false, false, false, false
+			s.captureRequested, s.hostOpenedStream, s.micOpenRejected = false, false, false
+			s.hostOpenSentAt, s.searchPressedAt = time.Time{}, time.Time{}
+			s.closingSID, s.closingAt = sid, time.Now()
+			s.waitPhysicalStart = true
+			s.cancelUntil = s.closingAt.Add(800 * time.Millisecond)
+			s.abortCaptureLocked()
+			s.mu.Unlock()
+			if hadDispatch {
+				_ = s.WriteControl(CommandMicClose(ver, 0))
+			}
+			if !hadDispatch || sid != 0 {
+				_ = s.WriteControl(CommandMicClose(ver, sid))
+			}
+			if s.OnVoiceCancelled != nil {
+				s.OnVoiceCancelled()
+			}
+			return
+		}
 		if s.draining || (s.waitPhysicalStart && (incomingInteraction != 0x03 ||
 			((incomingSID == s.closingSID || incomingSID == 0) && time.Since(s.closingAt) < 800*time.Millisecond))) {
 			s.mu.Unlock()
@@ -446,21 +527,40 @@ func (s *ATVVSession) HandleControl(data []byte) {
 			s.cancelUntil = time.Time{}
 			ver := s.caps.Version
 			s.mu.Unlock()
-			_ = s.WriteControl(CommandMicClose(ver, incomingSID))
+			if answersHostOpen && ver >= 0x0100 {
+				_ = s.WriteControl(CommandMicClose(ver, 0))
+			} else {
+				_ = s.WriteControl(CommandMicClose(ver, incomingSID))
+			}
 			return
 		}
-		// In hands-free smart-toggle mode, some firmwares (like 0x011B) emit a new AUDIO_START (interaction=0x03 or new sessionID)
-		// on the second voice-button press instead of START_SEARCH (0x08). Treat that as stop-and-transcribe.
+		// In hands-free smart-toggle mode, firmwares like A3/26.5, A3/26.0, and 0x011B emit a new
+		// AUDIO_START (interaction=0x03 or new sessionID) on the second voice-button press instead
+		// of START_SEARCH (0x08). Close both the host stream (0x00) and the new physical SID,
+		// guard against trailing packets from the stop press, and transcribe.
 		if s.handsFreeReopened && s.streaming && !s.awaitingReopen &&
 			(incomingInteraction == 0x03 || (len(data) >= 4 && incomingSID != s.sessionID)) {
 
 			ver := s.caps.Version
-			s.mu.Unlock()
-			_ = s.WriteControl(CommandMicClose(ver, incomingSID))
-			s.finishStream("toggle_second_audio_start")
+			sid := incomingSID
+			wasHostOpened := s.hostOpenedStream
+			s.closingSID, s.closingAt = sid, time.Now()
+			s.waitPhysicalStart, s.closingBoundary = true, true
+			s.finishStreamBeforeResultLocked("toggle_second_audio_start", func() {
+				if wasHostOpened && ver >= 0x0100 {
+					s.closeBoundaryMic(ver, 0)
+				}
+				if !wasHostOpened || sid != 0 {
+					s.closeBoundaryMic(ver, sid)
+				}
+				s.mu.Lock()
+				s.closingAt = time.Now()
+				s.closingBoundary = false
+				s.mu.Unlock()
+			})
 			return
 		}
-		// If 0x011B initiated AUDIO_START directly without a prior 0x08 START_SEARCH, record press timestamp now!
+		// If remote initiated AUDIO_START directly without a prior 0x08 START_SEARCH, record press timestamp now!
 		if !s.awaitingReopen && !s.handsFreeReopened && s.searchPressedAt.IsZero() {
 			if !s.voiceKeyDownAt.IsZero() && time.Since(s.voiceKeyDownAt) < 2*time.Second {
 				s.searchPressedAt = s.voiceKeyDownAt
@@ -469,6 +569,17 @@ func (s *ATVVSession) HandleControl(data []byte) {
 			}
 		}
 		wasReopen := s.awaitingReopen
+		if answersHostOpen {
+			if s.captureRequested && s.playbackFallbackTried && !s.prefersCaptureMode {
+				s.prefersCaptureMode = true
+				s.Logf("[ATVV] capture mode (0x01) preferred for subsequent host opens")
+			}
+			s.hostOpenedStream = true
+		} else if !alreadyStreamingOrReopen(s.streaming, wasReopen) {
+			s.hostOpenedStream = false
+		}
+		s.hostOpenSentAt = time.Time{}
+		s.micOpenRejected = false
 		s.cancelUntil = time.Time{}
 		s.awaitingReopen = false
 		if s.reopenTimer != nil {
@@ -517,7 +628,12 @@ func (s *ATVVSession) HandleControl(data []byte) {
 
 	case 0x0C: // MIC_OPEN_ERROR
 		s.mu.Lock()
+		if s.reopenDelayTimer != nil {
+			s.mu.Unlock()
+			return
+		}
 		if s.handsFreeReopened && !s.draining && (!s.streaming || !s.audioReceived) {
+			s.micOpenRejected = true
 			s.streaming = false
 			s.awaitingReopen = true
 			started := s.searchPressedAt
@@ -536,6 +652,9 @@ func (s *ATVVSession) HandleControl(data []byte) {
 		}
 		s.awaitingReopen = false
 		s.handsFreeReopened = false
+		s.hostOpenSentAt = time.Time{}
+		s.hostOpenedStream = false
+		s.micOpenRejected = false
 		s.searchPressedAt = time.Time{}
 		s.micOpened = false
 		s.streaming = false
@@ -646,9 +765,13 @@ func (s *ATVVSession) tryReopenHandsFreeOnShortTap() bool {
 		return false
 	}
 
+	useCapture := s.prefersCaptureMode
 	s.handsFreeReopened = true
 	s.awaitingReopen = true
 	s.playbackFallbackTried = false
+	s.micOpenRejected = false
+	s.hostOpenSentAt = time.Time{}
+	s.hostOpenedStream = false
 	s.streaming = false
 	s.micOpened = true
 	s.stopTimersLocked()
@@ -658,10 +781,32 @@ func (s *ATVVSession) tryReopenHandsFreeOnShortTap() bool {
 	caps := s.caps
 	reopenStarted := s.searchPressedAt
 	s.captureRequested = false
+	delay := s.ReopenSettleDelay
+	if delay > 0 {
+		var delayTimer *time.Timer
+		delayTimer = time.AfterFunc(delay, func() {
+			s.mu.Lock()
+			if s.reopenDelayTimer != delayTimer || !s.awaitingReopen || s.searchPressedAt != reopenStarted || s.streaming {
+				s.mu.Unlock()
+				return
+			}
+			s.reopenDelayTimer = nil
+			s.mu.Unlock()
+			s.sendHandsFreeOpen(caps, reopenStarted, useCapture)
+		})
+		s.reopenDelayTimer = delayTimer
+		s.mu.Unlock()
+		s.Logf("[ATVV] short tap (%v, samples=%d); scheduling hands-free MIC_OPEN after %v", elapsed.Round(time.Millisecond), sampleCount, delay)
+		return true
+	}
 	s.mu.Unlock()
-	s.sendHandsFreeOpen(caps, reopenStarted, false)
+	s.sendHandsFreeOpen(caps, reopenStarted, useCapture)
 	s.Logf("[ATVV] short tap (%v, samples=%d); switching to hands-free", elapsed.Round(time.Millisecond), sampleCount)
 	return true
+}
+
+func alreadyStreamingOrReopen(streaming, wasReopen bool) bool {
+	return streaming || wasReopen
 }
 
 func (s *ATVVSession) sendHandsFreeOpen(caps ATVVCapabilities, started time.Time, capture bool) {
@@ -671,18 +816,31 @@ func (s *ATVVSession) sendHandsFreeOpen(caps ATVVCapabilities, started time.Time
 		return
 	}
 	s.captureRequested = capture
+	s.hostOpenSentAt = time.Now()
 	cmd := CommandMicOpen(caps.Version, caps.SelectedCodec)
 	canFallbackCapture := !capture && !s.playbackFallbackTried && caps.Version >= 0x0100 && caps.Interaction&0x02 != 0
+	fallbackDelay := s.CaptureOpenFallbackDelay
+	if fallbackDelay <= 0 {
+		fallbackDelay = 1000 * time.Millisecond
+	}
 	timeout := 4 * time.Second
 	if capture {
 		cmd[1] = 0x01 // ATVV v1 Capture (e.g. genuine Google 0x0110 A3 / FW 26.5 fallback)
-		timeout = 1500 * time.Millisecond
+		timeout = 3500 * time.Millisecond
 	} else if canFallbackCapture {
-		timeout = 1200 * time.Millisecond
+		timeout = fallbackDelay
 	}
-	s.reopenTimer = time.AfterFunc(timeout, func() {
+	var timer *time.Timer
+	timer = time.AfterFunc(timeout, func() {
+		s.mu.Lock()
+		if s.reopenTimer != timer {
+			s.mu.Unlock()
+			return
+		}
+		s.mu.Unlock()
 		s.failHandsFreeOpen(started, capture, "response timeout")
 	})
+	s.reopenTimer = timer
 	s.mu.Unlock()
 
 	s.Logf("[ATVV] hands-free MIC_OPEN mode=0x%02X", cmd[1])
@@ -699,17 +857,25 @@ func (s *ATVVSession) failHandsFreeOpen(started time.Time, capture bool, reason 
 	}
 	s.stopTimersLocked()
 	s.captureRequested = false
+	if capture && s.prefersCaptureMode {
+		s.prefersCaptureMode = false
+	}
 	if !capture && !s.playbackFallbackTried && s.caps.Version >= 0x0100 && s.caps.Interaction&0x02 != 0 {
 		s.playbackFallbackTried = true
+		s.micOpenRejected = false
 		caps := s.caps
 		s.mu.Unlock()
 		s.Logf("[ATVV] playback open failed (%s), retrying ATVV v1 capture 0x01", reason)
 		s.sendHandsFreeOpen(caps, started, true)
 		return
 	}
+	rejectedByFirmware := s.micOpenRejected && (capture || s.caps.Interaction&0x02 == 0)
 	s.awaitingReopen = false
 	s.handsFreeReopened = false
 	s.playbackFallbackTried = false
+	s.micOpenRejected = false
+	s.hostOpenSentAt = time.Time{}
+	s.hostOpenedStream = false
 	s.micOpened = false
 	s.waitPhysicalStart = s.Jieli011B
 	s.abortCaptureLocked()
@@ -717,7 +883,11 @@ func (s *ATVVSession) failHandsFreeOpen(started time.Time, capture bool, reason 
 	s.mu.Unlock()
 	s.Logf("[ATVV] hands-free open failed: %s", reason)
 	if s.OnVoiceError != nil {
-		s.OnVoiceError("免提麦克风未响应，请再点一次或改用按住说话")
+		if rejectedByFirmware {
+			s.OnVoiceError("当前遥控器固件拒绝免提开麦，请改用「按住语音键」说话")
+		} else {
+			s.OnVoiceError("免提麦克风未响应，请再点一次或改用按住说话")
+		}
 	}
 }
 
@@ -765,9 +935,12 @@ func (s *ATVVSession) CloseMicrophone(reason string) {
 		s.reopenTimer = nil
 	}
 	ver := s.caps.Version
-	sid := s.sessionID
+	sid := s.commandSessionIDLocked()
 	wasStreaming := s.streaming
+	s.hostOpenSentAt = time.Time{}
 	if !wasStreaming {
+		s.hostOpenedStream = false
+		s.abortCaptureLocked()
 		s.cancelUntil = time.Now().Add(800 * time.Millisecond)
 	} else {
 		s.cancelUntil = time.Time{}
@@ -838,6 +1011,10 @@ func (s *ATVVSession) Shutdown() {
 	s.draining = false
 	s.awaitingReopen = false
 	s.handsFreeReopened = false
+	s.hostOpenSentAt = time.Time{}
+	s.hostOpenedStream = false
+	s.prefersCaptureMode = false
+	s.micOpenRejected = false
 	s.micOpened = false
 	s.streaming = false
 	s.cancelUntil = time.Time{}
@@ -867,10 +1044,11 @@ func (s *ATVVSession) beginStreamLocked() {
 	s.stopTimersLocked()
 
 	if s.KeepalivePeriod > 0 {
-		sid := s.sessionID
+		streamSID := s.sessionID
+		cmdSID := s.commandSessionIDLocked()
 		ver := s.caps.Version
 		s.keepaliveTimer = time.AfterFunc(s.KeepalivePeriod, func() {
-			s.sendKeepalive(ver, sid)
+			s.sendKeepalive(ver, streamSID, cmdSID)
 		})
 	}
 	if s.MaxDuration > 0 {
@@ -914,21 +1092,22 @@ func (s *ATVVSession) resetStallTimerLocked() {
 	s.stallTimer = timer
 }
 
-func (s *ATVVSession) sendKeepalive(ver uint16, sid uint8) {
+func (s *ATVVSession) sendKeepalive(ver uint16, streamSID, cmdSID uint8) {
 	s.mu.Lock()
-	if !s.streaming || s.sessionID != sid {
+	if !s.streaming || s.sessionID != streamSID {
 		s.mu.Unlock()
 		return
 	}
-	if cmd, ok := CommandMicExtend(ver, sid); ok {
+	if cmd, ok := CommandMicExtend(ver, cmdSID); ok {
 		s.mu.Unlock()
 		if err := s.WriteControl(cmd); err != nil {
 			s.Logf("[ATVV] MIC_EXTEND failed: %v", err)
 		}
 		s.mu.Lock()
-		if s.streaming && s.sessionID == sid && s.KeepalivePeriod > 0 {
+		if s.streaming && s.sessionID == streamSID && s.KeepalivePeriod > 0 {
+			nextCmdSID := s.commandSessionIDLocked()
 			s.keepaliveTimer = time.AfterFunc(s.KeepalivePeriod, func() {
-				s.sendKeepalive(ver, sid)
+				s.sendKeepalive(ver, streamSID, nextCmdSID)
 			})
 		}
 		s.mu.Unlock()
@@ -1006,6 +1185,9 @@ func (s *ATVVSession) finishStreamBeforeResultLocked(reason string, beforeResult
 	}
 	s.awaitingReopen = false
 	s.handsFreeReopened = false
+	s.hostOpenSentAt = time.Time{}
+	s.hostOpenedStream = false
+	s.micOpenRejected = false
 	s.searchPressedAt = time.Time{}
 	if !s.streaming {
 		s.micOpened = false
@@ -1050,7 +1232,7 @@ func (s *ATVVSession) finishStreamBeforeResultLocked(reason string, beforeResult
 		}
 		if s.OnVoiceError != nil {
 			if s.CompatHoldOnly || s.Jieli011B {
-				s.OnVoiceError("当前兼容款遥控器不支持单点录音，请「按住语音键」说话，松手即识别")
+				s.OnVoiceError("当前遥控器批次不支持单点录音，请「按住语音键」说话，松手即识别")
 			} else if dur == 0 && handsFree {
 				s.OnVoiceError("未收到音频，请等“正在录音”出现后说话")
 			} else {

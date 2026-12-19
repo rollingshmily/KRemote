@@ -46,6 +46,7 @@ type RuntimeStatus struct {
 	DeviceManufacturer string                  `json:"device_manufacturer,omitempty"`
 	DeviceModel        string                  `json:"device_model,omitempty"`
 	FirmwareRev        string                  `json:"firmware_rev,omitempty"`
+	SoftwareRev        string                  `json:"software_rev,omitempty"`
 	HardwareRev        string                  `json:"hardware_rev,omitempty"`
 	PnPID              string                  `json:"pnp_id,omitempty"`
 	HIDVersion         string                  `json:"hid_version,omitempty"`
@@ -256,6 +257,7 @@ type Daemon struct {
 	activeMfg      string
 	activeModel    string
 	activeFW       string
+	activeSW       string
 	activeHW       string
 	activePnPID    string
 	activeHIDVer   string
@@ -288,7 +290,7 @@ type Daemon struct {
 
 func NewDaemon(version, configPath string, cfg Config) *Daemon {
 	if version == "" {
-		version = "v1.0.3"
+		version = "v1.0.4"
 	}
 	cfg = cfg.WithDefaults(filepath.Dir(configPath))
 	logPath, mirrorPath := resolveLogPaths(cfg.DataDir)
@@ -723,6 +725,7 @@ func (d *Daemon) Status() RuntimeStatus {
 		DeviceManufacturer: d.activeMfg,
 		DeviceModel:        d.activeModel,
 		FirmwareRev:        d.activeFW,
+		SoftwareRev:        d.activeSW,
 		HardwareRev:        d.activeHW,
 		PnPID:              d.activePnPID,
 		HIDVersion:         d.activeHIDVer,
@@ -1142,7 +1145,7 @@ func (d *Daemon) setupLinkSession(ctx context.Context, link *ble.Link, smp *ble.
 	var reportMap []byte
 	reportRefs := make(map[uint16][2]uint8)
 	devName := hintName
-	var manufacturer, modelNumber, firmwareRev, hardwareRev string
+	var manufacturer, modelNumber, firmwareRev, softwareRev, hardwareRev string
 	var pnpRaw []byte
 	usedCache := false
 
@@ -1156,6 +1159,7 @@ func (d *Daemon) setupLinkSession(ctx context.Context, link *ble.Link, smp *ble.
 			manufacturer = cached.Manufacturer
 			modelNumber = cached.ModelNumber
 			firmwareRev = cached.FirmwareRev
+			softwareRev = cached.SoftwareRev
 			hardwareRev = cached.HardwareRev
 			if cached.PnPHex != "" {
 				pnpRaw, _ = hex.DecodeString(cached.PnPHex)
@@ -1192,7 +1196,7 @@ func (d *Daemon) setupLinkSession(ctx context.Context, link *ble.Link, smp *ble.
 	var hidProtoModeHandle uint16
 	var reportMapHandle uint16
 	var batteryValHandle, batteryCCCD uint16
-	var nameHandle, mfgHandle, modelHandle, fwHandle, hwHandle, pnpHandle uint16
+	var nameHandle, mfgHandle, modelHandle, fwHandle, swHandle, hwHandle, pnpHandle uint16
 	var atvvTxHandle, atvvAudioVal, atvvAudioCCCD, atvvCtrlVal, atvvCtrlCCCD uint16
 	var atvvTxWithRsp bool
 
@@ -1240,6 +1244,8 @@ func (d *Daemon) setupLinkSession(ctx context.Context, link *ble.Link, smp *ble.
 				modelHandle = ch.ValueHandle
 			case svc.UUID == ble.UUIDDeviceInformation && ch.UUID == ble.UUIDFirmwareRevision:
 				fwHandle = ch.ValueHandle
+			case svc.UUID == ble.UUIDDeviceInformation && ch.UUID == ble.UUIDSoftwareRevision:
+				swHandle = ch.ValueHandle
 			case svc.UUID == ble.UUIDDeviceInformation && ch.UUID == ble.UUIDHardwareRevision:
 				hwHandle = ch.ValueHandle
 			case svc.UUID == ble.UUIDDeviceInformation && ch.UUID == ble.UUIDPnPID:
@@ -1323,6 +1329,11 @@ func (d *Daemon) setupLinkSession(ctx context.Context, link *ble.Link, smp *ble.
 			firmwareRev = strings.TrimSpace(strings.Trim(string(raw), "\x00"))
 		}
 	}
+	if swHandle != 0 && softwareRev == "" {
+		if raw, err := gatt.ReadValue(ctx, swHandle); err == nil && len(raw) > 0 {
+			softwareRev = strings.TrimSpace(strings.Trim(string(raw), "\x00"))
+		}
+	}
 	if hwHandle != 0 && hardwareRev == "" {
 		if raw, err := gatt.ReadValue(ctx, hwHandle); err == nil && len(raw) > 0 {
 			hardwareRev = strings.TrimSpace(strings.Trim(string(raw), "\x00"))
@@ -1340,12 +1351,12 @@ func (d *Daemon) setupLinkSession(ctx context.Context, link *ble.Link, smp *ble.
 		vid, pid, hidVer, hasPnP = v, p, ver, true
 		pnpIDStr = fmt.Sprintf("%04X:%04X", vid, pid)
 		hidVerStr = fmt.Sprintf("0x%04X", ver)
-		d.logger.Logf("[GATT] Hardware: name=%q mfg=%q model=%q fw=%q hw=%q pnp=%s hidVer=%s", devName, manufacturer, modelNumber, firmwareRev, hardwareRev, pnpIDStr, hidVerStr)
+		d.logger.Logf("[GATT] Hardware: name=%q mfg=%q model=%q fw=%q sw=%q hw=%q pnp=%s hidVer=%s", devName, manufacturer, modelNumber, firmwareRev, softwareRev, hardwareRev, pnpIDStr, hidVerStr)
 	} else {
-		d.logger.Logf("[GATT] Hardware: name=%q mfg=%q model=%q fw=%q hw=%q (no PnP)", devName, manufacturer, modelNumber, firmwareRev, hardwareRev)
+		d.logger.Logf("[GATT] Hardware: name=%q mfg=%q model=%q fw=%q sw=%q hw=%q (no PnP)", devName, manufacturer, modelNumber, firmwareRev, softwareRev, hardwareRev)
 	}
 	hasATVVChars := atvvTxHandle != 0 && atvvAudioVal != 0 && atvvCtrlVal != 0
-	hwProfile := g9n9n.ClassifyRemoteHardware(vid, pid, hidVer, hasPnP, modelNumber, firmwareRev, hardwareRev, manufacturer, hasATVVChars)
+	hwProfile := g9n9n.ClassifyRemoteHardware(vid, pid, hidVer, hasPnP, modelNumber, firmwareRev, softwareRev, hardwareRev, manufacturer, hasATVVChars)
 	d.logger.Logf("[GATT] Layout: hidRange=0x%04X..0x%04X services=[%s]", hidStartHandle, hidEndHandle, strings.Join(svcSummaries, ", "))
 
 	if len(reportMap) == 0 && reportMapHandle != 0 {
@@ -1363,6 +1374,7 @@ func (d *Daemon) setupLinkSession(ctx context.Context, link *ble.Link, smp *ble.
 		Manufacturer:  manufacturer,
 		ModelNumber:   modelNumber,
 		FirmwareRev:   firmwareRev,
+		SoftwareRev:   softwareRev,
 		HardwareRev:   hardwareRev,
 		PnPHex:        hex.EncodeToString(pnpRaw),
 		ReportMap:     hex.EncodeToString(reportMap),
@@ -1565,7 +1577,7 @@ func (d *Daemon) setupLinkSession(ctx context.Context, link *ble.Link, smp *ble.
 		}
 	}
 
-	hwProfile = g9n9n.ClassifyRemoteHardware(vid, pid, hidVer, hasPnP, modelNumber, firmwareRev, hardwareRev, manufacturer, voiceReady)
+	hwProfile = g9n9n.ClassifyRemoteHardware(vid, pid, hidVer, hasPnP, modelNumber, firmwareRev, softwareRev, hardwareRev, manufacturer, voiceReady)
 
 	d.stateMu.Lock()
 	d.activeLink = link
@@ -1577,6 +1589,7 @@ func (d *Daemon) setupLinkSession(ctx context.Context, link *ble.Link, smp *ble.
 	d.activeMfg = manufacturer
 	d.activeModel = modelNumber
 	d.activeFW = firmwareRev
+	d.activeSW = softwareRev
 	d.activeHW = hardwareRev
 	d.activePnPID = pnpIDStr
 	d.activeHIDVer = hidVerStr
@@ -1624,6 +1637,7 @@ func (d *Daemon) clearActiveSession(link *ble.Link) {
 		d.activeMfg = ""
 		d.activeModel = ""
 		d.activeFW = ""
+		d.activeSW = ""
 		d.activeHW = ""
 		d.activePnPID = ""
 		d.activeHIDVer = ""

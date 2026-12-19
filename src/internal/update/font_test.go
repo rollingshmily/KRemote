@@ -291,3 +291,47 @@ func TestFontDestinationAndCredentials(t *testing.T) {
 		}
 	}
 }
+
+func TestFontMirrorFailoverAndDebianMirrors(t *testing.T) {
+	const oflBody = "SIL OFL test"
+	const ttfBody = "verified font payload"
+	pkg := fontPackage{
+		license: fontAsset{"Test-OFL.txt", "https://raw.githubusercontent.com/org/font/v1/OFL.txt", fmt.Sprintf("%x", sha256.Sum256([]byte(oflBody))), int64(len(oflBody))},
+		font:    fontAsset{"Test.ttf", "https://github.com/org/font/releases/download/v1/Test.ttf", fmt.Sprintf("%x", sha256.Sum256([]byte(ttfBody))), int64(len(ttfBody))},
+	}
+	mirrors := []Mirror{
+		{ID: "m1", Name: "镜像一", Prefix: "https://m1.example.test/"},
+		{ID: "m2", Name: "镜像二", Prefix: "https://m2.example.test/"},
+		DirectMirror,
+	}
+	dir := t.TempDir()
+	client := &http.Client{Transport: transport(func(r *http.Request) *http.Response {
+		u := r.URL.String()
+		switch {
+		case strings.HasPrefix(u, "https://m1.example.test/"):
+			// First mirror returns wrong bytes (tests O_EXCL cleanup before trying m2).
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader("corrupt"))}
+		case u == "https://m2.example.test/"+pkg.license.url:
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(oflBody))}
+		case u == "https://m2.example.test/"+pkg.font.url:
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(ttfBody))}
+		default:
+			t.Fatalf("unexpected font request: %s", u)
+			return nil
+		}
+	})}
+	src, err := downloadFontWithMirrors(client, mirrors, dir, pkg)
+	if err != nil || src != "镜像二" {
+		t.Fatalf("expected failover to 镜像二, got src=%q err=%v", src, err)
+	}
+
+	// Verify Debian font archive expands to domestic Debian mirrors before deb.debian.org.
+	debCandidates := candidateAssetURLs(mirrors, fonts["wqy-microhei"].archive.url)
+	if len(debCandidates) < 3 || !strings.Contains(debCandidates[0].url, "mirrors.aliyun.com/debian/") || debCandidates[len(debCandidates)-1].url != fonts["wqy-microhei"].archive.url {
+		t.Fatalf("unexpected Debian candidates: %+v", debCandidates)
+	}
+	directDeb := candidateAssetURLs([]Mirror{DirectMirror}, fonts["wqy-microhei"].archive.url)
+	if len(directDeb) != 1 || directDeb[0].url != fonts["wqy-microhei"].archive.url {
+		t.Fatalf("direct mode should not rewrite Debian URL: %+v", directDeb)
+	}
+}

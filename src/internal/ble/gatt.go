@@ -579,6 +579,7 @@ type CachedDeviceGATT struct {
 	Manufacturer  string              `json:"manufacturer,omitempty"`
 	ModelNumber   string              `json:"model_number,omitempty"`
 	FirmwareRev   string              `json:"firmware_rev,omitempty"`
+	SoftwareRev   string              `json:"software_rev,omitempty"`
 	HardwareRev   string              `json:"hardware_rev,omitempty"`
 	PnPHex        string              `json:"pnp_hex,omitempty"`
 	ReportMap     string              `json:"report_map,omitempty"`

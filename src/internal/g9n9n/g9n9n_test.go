@@ -159,8 +159,18 @@ func TestATVV0x011BDelayedShortTapHandsFreeReopen(t *testing.T) {
 	sess.mu.Lock()
 	sess.searchPressedAt = time.Now().Add(-1280 * time.Millisecond)
 	sess.mu.Unlock()
-	sess.HandleControl([]byte{0x00}) // remote stops initial tap -> host must auto-reopen MIC_OPEN #2!
+	sess.HandleControl([]byte{0x00}) // remote stops initial tap -> host must auto-reopen MIC_OPEN #2 after 120ms settle delay!
 
+	deadline := time.Now().Add(400 * time.Millisecond)
+	for {
+		mu.Lock()
+		n := len(cmds)
+		mu.Unlock()
+		if n >= 2 || time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
 	mu.Lock()
 	if len(cmds) != 2 || cmds[0][0] != 0x0C || cmds[1][0] != 0x0C {
 		t.Fatalf("expected 2 MIC_OPEN commands (initial + hands-free reopen), got %x", cmds)

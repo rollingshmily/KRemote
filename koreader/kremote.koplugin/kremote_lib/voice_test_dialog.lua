@@ -1,8 +1,8 @@
 -- KRemote 遥控器版本鉴别与语音识别实测专窗（墨水屏高对比 Weink 设计语言）
 --
 -- 功能:
---   1. 自动读取已连接遥控器的 GATT DIS 硬件指纹（VID:PID、HID 版本、型号、固件、厂商、ATVV 采样率）
---      直观鉴别「原装 Google G9N9N (0x0110 / A0 26.2 / A3 26.5)」与「兼容/山寨款 (杰理 0x011B / ZTKA-IR57 / GY3LE)」，
+--   1. 自动读取已连接遥控器的 GATT DIS 硬件指纹（VID:PID、HID 版本、型号、固件、软件、厂商、ATVV 采样率）
+--      直观鉴别「原装 Google G9N9N (0x0110 / A0 26.2 / A3 26.5 / A0 26.6 / A0 26.7-GLOBAL)」与「兼容/山寨款 (杰理 0x011B / ZTKA-IR57 / GY3LE)」，
 --      并明确告知当前硬件支持「按住说话」还是「按住 + 单点免提」。
 --   2. 打开窗口期间接管 EventServer 的实时语音状态与识别文本推送（不误触 AI 对话、不误触翻页语音指令），
 --      用户可直接按遥控器语音键说话，在窗内实时查看录音状态、录音时长、云端识别耗时与多轮识别文字。
@@ -112,6 +112,7 @@ function M.describeRemote(st, running)
     local mfg = trimStr(st.device_manufacturer)
     local model = trimStr(st.device_model)
     local fw = trimStr(st.firmware_rev)
+    local sw = trimStr(st.software_rev)
     local hw = trimStr(st.hardware_rev)
     local pnp = trimStr(st.pnp_id)
     local hid = trimStr(st.hid_version)
@@ -122,6 +123,7 @@ function M.describeRemote(st, running)
     local hid_l = hid:lower()
     local model_l = model:lower()
     local fw_l = fw:lower()
+    local sw_l = sw:lower()
     local mfg_l = mfg:lower()
 
     if tier == "" then
@@ -141,14 +143,21 @@ function M.describeRemote(st, running)
         elseif not voice_ready and st.voice_ready == false then
             tier = "no_voice"
             badge = "普通蓝牙遥控 · 无语音"
-        elseif hid_l == "0x0110" or ((model_l == "a0" or model_l == "a3") and fw_l:find("^26%."))
-                or (mfg_l:find("google", 1, true) and (hid_l == "0x0110" or fw_l:find("^26%."))) then
-            if fw_l:find("^26%.5") then
+        elseif hid_l == "0x0110" or ((model_l == "a0" or model_l == "a3") and (fw_l:find("^26%.") or sw_l:find("^26%.")))
+                or (mfg_l:find("google", 1, true) and (hid_l == "0x0110" or fw_l:find("^26%.") or sw_l:find("^26%."))) then
+            if sw_l:find("26%.7%-global") or fw_l:find("26%.7%-global") then
+                tier = "original_hold_only"
+                badge = "原装 G9N9N (26.7-GLOBAL)"
+            elseif fw_l:find("^26%.5") or sw_l:find("^26%.5") then
                 tier = "original_15s"
                 badge = "原装 G9N9N (A3/26.5)"
+            elseif fw_l:find("^26%.6") or sw_l:find("^26%.6") then
+                tier = "original_266"
+                badge = "原装 G9N9N (A0/26.6)"
             else
+                local fw_tag = (sw ~= "" and sw_l ~= fw_l) and sw or fw
                 tier = "original"
-                badge = "原装 G9N9N (" .. (fw ~= "" and ("FW " .. fw) or "0x0110") .. ")"
+                badge = "原装 G9N9N (" .. (fw_tag ~= "" and ("FW " .. fw_tag) or "0x0110") .. ")"
             end
         else
             tier = "other_atvv"
@@ -158,7 +167,7 @@ function M.describeRemote(st, running)
 
     local hands_free = st.hands_free_supported
     if hands_free == nil then
-        hands_free = (tier == "original" or tier == "original_15s" or tier == "other_atvv")
+        hands_free = (tier == "original" or tier == "original_15s" or tier == "original_266" or tier == "other_atvv")
     end
 
     local parts = { "名称 " .. name }
@@ -166,6 +175,7 @@ function M.describeRemote(st, running)
     if hid ~= "" then parts[#parts + 1] = "HID " .. hid end
     if model ~= "" then parts[#parts + 1] = "型号 " .. model end
     if fw ~= "" then parts[#parts + 1] = "固件 " .. fw end
+    if sw ~= "" and sw_l ~= fw_l then parts[#parts + 1] = "软件 " .. sw end
     if hw ~= "" then parts[#parts + 1] = "硬件 " .. hw end
     if mfg ~= "" then parts[#parts + 1] = "厂商 " .. mfg end
     local detail_line = table.concat(parts, " · ")
@@ -195,6 +205,14 @@ function M.describeRemote(st, running)
         headline = "Google G9N9N · 原装款（A3 / FW 26.5）"
         capability_line = "按住说话最长约 15 秒 · 支持单点免提"
         guide_tip = "说长句时，轻点语音键开始录音，再点一次结束。"
+    elseif tier == "original_266" then
+        headline = "Google G9N9N · 原装款（A0 / FW 26.6）"
+        capability_line = "支持按住说话与单点免提 · 建议实测连续长句音质"
+        guide_tip = "该固件在部分系统下存在蓝牙音频掉帧现象，建议说一段长句确认识别是否连贯。"
+    elseif tier == "original_hold_only" then
+        headline = "Google G9N9N · 原装款（A0 / 26.7-GLOBAL）"
+        capability_line = "支持按住说话 · 固件不支持单点免提"
+        guide_tip = "该固件批次拒绝主机主动开麦，请按住语音键说话，松手结束。"
     elseif tier == "compat_hold_only" then
         if model_l == "ztka-ir57" then
             headline = "兼容款 · 泰凌微 ZTKA-IR57（8 kHz 窄带）"

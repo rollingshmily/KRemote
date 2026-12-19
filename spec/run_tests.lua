@@ -5028,6 +5028,29 @@ end)()
     check_eq(d_a3.tier, "original_15s", "0x0110 A3/26.5 classified as original_15s")
     check_eq(d_a3.hands_free_supported, true, "0x0110 A3/26.5 supports hands-free")
 
+    local d_266 = VoiceTestDialog.describeRemote({
+        connected = true, hid_version = "0x0110", device_model = "A0",
+        firmware_rev = "26.6", software_rev = "26.6-GLOBAL", voice_ready = true,
+    }, true)
+    check_eq(d_266.tier, "original_266", "0x0110 A0/26.6-GLOBAL classified as original_266")
+    check_eq(d_266.hands_free_supported, true, "0x0110 A0/26.6-GLOBAL keeps hands-free enabled")
+    check(d_266.detail_line:find("软件 26.6-GLOBAL", 1, true) ~= nil, "detail_line surfaces DIS 2A28 software_rev")
+
+    local d_267g = VoiceTestDialog.describeRemote({
+        connected = true, hid_version = "0x0110", device_model = "A0",
+        firmware_rev = "26.7", software_rev = "26.7-GLOBAL", voice_ready = true,
+    }, true)
+    check_eq(d_267g.tier, "original_hold_only", "0x0110 A0/26.7-GLOBAL classified as original_hold_only")
+    check_eq(d_267g.hands_free_supported, false, "0x0110 A0/26.7-GLOBAL disables hands-free")
+    check(d_267g.capability_line:find("不支持单点免提", 1, true) ~= nil, "26.7-GLOBAL states single-tap unsupported")
+
+    local d_267jp = VoiceTestDialog.describeRemote({
+        connected = true, hid_version = "0x0110", device_model = "A0",
+        firmware_rev = "26.7", software_rev = "26.7-JP", voice_ready = true,
+    }, true)
+    check_eq(d_267jp.tier, "original", "0x0110 A0/26.7-JP remains full original")
+    check_eq(d_267jp.hands_free_supported, true, "0x0110 A0/26.7-JP supports hands-free")
+
     local d_jieli = VoiceTestDialog.describeRemote({
         connected = true, pnp_id = "18D1:9450", hid_version = "0x011B",
         device_model = "hid_mouse", firmware_rev = "0.0.1", device_manufacturer = "zhuhai_jieli", voice_ready = true,
@@ -5274,6 +5297,53 @@ end)()
 
     DataStorage.getSettingsDir = orig_get_dir
     LuaSettings.open = orig_open
+end)()
+
+-- ---------------------------------------------------------------------------
+-- 国内更新与开源字体多镜像下载源配置、校验与长按交互验证
+-- ---------------------------------------------------------------------------
+;(function()
+    local UpdateSource = require("kremote_lib/update_source")
+    local function top() return UIManager_obj:getNthTopWidget(1) end
+
+    local m1, err1 = Backend.normalizeCustomMirror("gh-proxy.org")
+    check(m1 == "https://gh-proxy.org/" and err1 == nil, "normalize bare host to https mirror with trailing slash")
+    local m2, err2 = Backend.normalizeCustomMirror("http://insecure.example.com")
+    check(m2 == nil and err2 ~= nil, "reject plain http mirror")
+    local m3, err3 = Backend.normalizeCustomMirror("https://user:pass@mirror.example.com/")
+    check(m3 == nil and err3 ~= nil, "reject credentials in mirror URL")
+
+    local p1 = Backend.validateUpdateProxy("socks5://127.0.0.1:1080")
+    check_eq(p1, "socks5://127.0.0.1:1080", "accept socks5 proxy")
+    local p2 = Backend.validateUpdateProxy("ftp://127.0.0.1:21")
+    check_eq(p2, nil, "reject unsupported proxy scheme")
+
+    local tmp_dir = os.tmpname()
+    os.remove(tmp_dir)
+    os.execute("mkdir -p '" .. tmp_dir .. "'")
+    local real_be = Backend:new{ plugin_dir = PLUGIN_DIR, data_dir = tmp_dir }
+    check_eq(real_be:getUpdateConfig().source, "auto", "default update source is auto")
+    check_eq(real_be:updateSourceLabel(), "自动加速", "default update source label")
+
+    local panel = PanelDialog:new{ backend = real_be }
+    UIManager_obj:show(panel)
+    panel:paintTo(mock_bb, 0, 0)
+    local cells = collectTapCells(panel)
+    check(cells.check_update and type(cells.check_update.onHoldKRemoteCell) == "function",
+        "check_update pill button supports long-press hold gesture")
+    cells.check_update:onHoldKRemoteCell()
+    check(top().title == "更新与字体下载源", "long-press check_update opens update source picker")
+    top():activateOption(2) -- EdgeOne 国内加速
+    check_eq(real_be:getUpdateConfig().source, "edgeone", "persisted selected mirror to update.json")
+    check_eq(real_be:updateSourceLabel(), "EdgeOne 加速", "updated short label for selected mirror")
+    top():close()
+
+    real_be:saveUpdateConfig({ source = "direct", custom_mirror = "", proxy_url = "http://127.0.0.1:7890" })
+    check_eq(real_be:updateSourceLabel(), "官方直连 + 代理", "label reflects direct route plus proxy")
+    check(UpdateSource.label(real_be):find("代理", 1, true) ~= nil, "UpdateSource helper matches backend label")
+
+    panel:onClose()
+    os.execute("rm -rf '" .. tmp_dir .. "'")
 end)()
 
 UIManager_obj._window_stack = {}

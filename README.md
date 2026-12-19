@@ -44,7 +44,7 @@ KRemote 也能让 Chromecast 遥控器变成 Kindle 的翻页器。把 Kindle �
 - **界面字体**用于主面板、按键说明、菜单和弹窗，默认跟随 KOReader。
 - **AI 正文字体**默认跟随阅读字体，可以单独换字体和调字号。两项设置互不影响，也不会改变书籍排版。
 - 两个字体列表都会优先显示 Kindle 的 `fonts/` 里自己放的字体，接着列出 KOReader 的本地字体。同一字体有多个字重时，可以按文件分别选择。
-- **下载开源字体**里可以按需下载以下八款字体。文泉驿微米黑按 Apache 2.0 许可提供，其余七款采用 SIL OFL 1.1。KRemote 会校验字体和许可文件，直接保存到 `koreader/fonts/`，不覆盖同名文件。
+- **下载开源字体**里可以按需下载以下八款字体。文泉驿微米黑按 Apache 2.0 许可提供，其余七款采用 SIL OFL 1.1。下载默认启用国内镜像自动加速（GitHub 加速节点与阿里云、清华开源镜像自动回退），KRemote 会严格核对文件大小、SHA-256 与许可文件，直接保存到 `koreader/fonts/`，不覆盖同名文件。
 
 | 字体 | 下载量（约） |
 | --- | ---: |
@@ -170,9 +170,10 @@ Kindle 只在远程输入期间临时允许当前 Wi-Fi 子网访问本次监听
 
 - **v0.6.4 及更早版本**需要手动升级一次。退出 KOReader，备份设置，把旧的 `kremote.koplugin` 文件夹移到电脑上，再按上面的安装步骤放入新版。
 - **从 v0.6.5 起**，连上 Wi-Fi，点 KRemote 面板顶部的「检查更新」。看完中文更新说明，点「下载并安装」，完成后重启 KOReader。安装期间请保持供电，不要连接 USB 存储。
+- **国内网络加速**默认开启：公开仓库更新与开源字体下载会自动优选多条国内 GitHub 镜像（EdgeOne、GHProxy、Monlor、Wget.la 等）并在异常时回退官方源，同时对安装包做跨源 SHA-256 核验。长按面板顶部的「检查更新」（或在检查结果弹窗点「下载源」）即可切换线路、填写自定义 HTTPS 加速站或配置 HTTP/SOCKS5 代理。
 
-**仓库私有期间，Kindle 需要单独授权才能在线更新。** 你可以[给 Kindle 配置只读权限](docs/MAINTENANCE.md#私有仓库的在线更新)，也可以继续用电脑下载，接 USB 线手动升级。
+仓库现已公开，Kindle 连上 Wi-Fi 即可直接在线更新。若此前在私有阶段配置过 [只读令牌 `github.token`](docs/MAINTENANCE.md#私有仓库的在线更新)，建议删除该文件以启用默认国内镜像加速（启用 `github.token` 时为防止令牌泄露，插件更新仅走 GitHub 官方直连或你配置的代理；开源字体下载仍走国内加速）。
 
-[备份与回退](docs/MAINTENANCE.md#备份和回退) · [构建与发版](docs/MAINTENANCE.md#构建和发布) · [通信协议](docs/PROTOCOL.md)
+[备份与回退](docs/MAINTENANCE.md#备份和回退) · [国内加速与下载源](docs/MAINTENANCE.md#国内加速与下载源) · [构建与发版](docs/MAINTENANCE.md#构建和发布) · [通信协议](docs/PROTOCOL.md)
 
 © 2026 rollingshmily · [GNU AGPL v3.0](LICENSE)（AGPL-3.0-only）· [第三方版权声明](COPYRIGHT)

@@ -27,6 +27,7 @@ local EventServer = require("kremote_lib/event_server")
 local Refresh = require("kremote_lib/ui_refresh")
 local Theme = require("kremote_lib/ui_theme")
 local UINav = require("kremote_lib/ui_nav")
+local UpdateSource = require("kremote_lib/update_source")
 local VoiceInject = require("kremote_lib/voice_inject")
 local VoiceTestDialog = require("kremote_lib/voice_test_dialog")
 local Widgets = require("kremote_lib/ui_widgets")
@@ -1065,6 +1066,14 @@ end
 -- ---------------------------------------------------------------------------
 -- 布局构建（Weink 纸白底 + 1-bit 半色调细线 + Hero 卡 + 自适应内容卡）
 -- ---------------------------------------------------------------------------
+function PanelDialog:showUpdateSettings(retry_after)
+    return UpdateSource.show(self.backend, {
+        on_changed = retry_after and function()
+            self:checkUpdate()
+        end or nil,
+    })
+end
+
 function PanelDialog:checkUpdate()
     local function installed()
         ChoiceDialog.notice{
@@ -1077,14 +1086,19 @@ function PanelDialog:checkUpdate()
     local function failed(reason, retry)
         local text = tostring(reason)
         local detail
-        if text:find("github.token", 1, true) or text:find("GitHub 令牌", 1, true) then
+        local is_token_err = text:find("github.token", 1, true) or text:find("GitHub 令牌", 1, true)
+        if is_token_err then
             text = "未找到可用的正式版。若是私有仓库，请检查下方文件中的只读令牌是否有效。"
             detail = "settings/kremote/github.token"
+        else
+            detail = "当前线路：" .. UpdateSource.label(self.backend)
         end
         ChoiceDialog.notice{
             title = retry and "无法检查更新" or "更新未完成",
             version = Backend.VERSION, text = text, detail = detail,
-            cancel_text = "关闭", ok_text = retry and "重新检查" or "知道了",
+            cancel_text = is_token_err and "关闭" or "下载源",
+            cancel_callback = (not is_token_err) and function() self:showUpdateSettings(retry) end or nil,
+            ok_text = retry and "重新检查" or "知道了",
             ok_callback = retry and function() self:checkUpdate() end or nil,
         }
     end
@@ -1110,17 +1124,26 @@ function PanelDialog:checkUpdate()
             if info.error then return failed(info.error, checking) end
             if checking then
                 if info.version == Backend.VERSION then
+                    local route = (type(info.source) == "string" and info.source ~= "") and info.source or UpdateSource.label(self.backend)
                     return ChoiceDialog.notice{
                         title = "已是最新版本", version = Backend.VERSION,
                         text = "你正在使用 KRemote 最新正式版。",
+                        detail = "当前线路：" .. route .. " · 长按顶部「检查更新」也可切换下载源",
+                        cancel_text = "下载源",
+                        cancel_callback = function() self:showUpdateSettings(false) end,
+                        ok_text = "知道了",
                     }
                 end
                 if not info.version or not info.digest then return failed("版本信息不完整。", true) end
                 local notes = trimStr(info.notes):gsub("^%- ", "•  "):gsub("\n%- ", "\n•  ")
+                local detail = "保留个人设置和上一版插件。" .. (notes:find("重启", 1, true) and "" or "安装后请重启 KOReader。")
+                if type(info.source) == "string" and info.source ~= "" then
+                    detail = detail .. "\n下载线路：" .. info.source
+                end
                 ChoiceDialog.notice{
                     title = "发现新版本", version = info.version,
                     text = notes ~= "" and notes or "KRemote 有新版本可用。",
-                    detail = "保留个人设置和上一版插件。" .. (notes:find("重启", 1, true) and "" or "安装后请重启 KOReader。"),
+                    detail = detail,
                     cancel_text = "稍后再说", ok_text = "下载并安装", cancel_selected = true,
                     ok_callback = function() run("download", info) end,
                 }
@@ -1152,6 +1175,10 @@ function PanelDialog:buildHeaderBar(content_w)
             callback = function()
                 self:clearSelectedKey()
                 self:checkUpdate()
+            end,
+            hold_callback = function()
+                self:clearSelectedKey()
+                self:showUpdateSettings(false)
             end,
         },
     }

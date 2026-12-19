@@ -23,7 +23,7 @@ local worker_ok, Worker = pcall(require, "kremote_lib/reading_worker")
 local Backend = {}
 Backend.__index = Backend
 
-Backend.VERSION = "v1.0.3"
+Backend.VERSION = "v1.0.4"
 Backend.API_BASE = "http://127.0.0.1:8765"
 Backend.DEFAULT_PID_FILE = "/tmp/kremote_run/kremote.pid"
 
@@ -236,6 +236,7 @@ function Backend:new(opts)
         err_log_path = "/tmp/kremote_run/kremote.err.log",
         persisted_log_path = data_dir .. "/kremote.log",
         legacy_log_path = legacy_runtime_dir .. "/kremote.log",
+        update_config_path = data_dir .. "/update.json",
         pid_file = Backend.DEFAULT_PID_FILE,
     }, Backend)
 end
@@ -264,6 +265,149 @@ function Backend:needsBinaryUpgrade()
         return true
     end
     return false, type(st) == "table" and st.suspended == true
+end
+
+Backend.UPDATE_SOURCES = {
+    { id = "auto", label = "自动加速（推荐 · 多镜像智能回退）", short = "自动加速" },
+    { id = "edgeone", label = "EdgeOne 国内加速 (edgeone.gh-proxy.org)", short = "EdgeOne 加速" },
+    { id = "ghproxy_org", label = "GHProxy 主线加速 (gh-proxy.org)", short = "GHProxy 主线" },
+    { id = "hk_ghproxy", label = "GHProxy 香港加速 (hk.gh-proxy.org)", short = "GHProxy 香港" },
+    { id = "ghproxy_com", label = "GHProxy 备用加速 (gh-proxy.com)", short = "GHProxy 备用" },
+    { id = "monlor", label = "Monlor 镜像加速 (gh.monlor.com)", short = "Monlor 镜像" },
+    { id = "wget_la", label = "Wget.la 镜像加速 (wget.la)", short = "Wget.la 镜像" },
+    { id = "custom", label = "自定义 HTTPS 加速站…", short = "自定义加速" },
+    { id = "direct", label = "仅 GitHub 官方直连", short = "官方直连" },
+}
+
+local function trimStr(s)
+    return type(s) == "string" and (s:gsub("^%s+", ""):gsub("%s+$", "")) or ""
+end
+
+function Backend.normalizeCustomMirror(raw)
+    local s = trimStr(raw)
+    if s == "" then
+        return nil, "请输入自定义加速站地址"
+    end
+    if not s:find("://", 1, true) then
+        s = "https://" .. s
+    end
+    local scheme, rest = s:match("^([a-zA-Z][a-zA-Z0-9+.-]*)://(.+)$")
+    if not scheme or scheme:lower() ~= "https" then
+        return nil, "自定义加速站必须使用 https://"
+    end
+    if rest:find("[?#%s]") or rest:find("@", 1, true) then
+        return nil, "加速站地址不能包含查询参数、空格或账号密码"
+    end
+    local host = rest:match("^([^/]+)")
+    if not host or host == "" or not host:find(".", 1, true) then
+        return nil, "请输入有效的加速站域名（如 https://gh-proxy.org/）"
+    end
+    local normalized = "https://" .. rest
+    if normalized:sub(-1) ~= "/" then
+        normalized = normalized .. "/"
+    end
+    return normalized, nil
+end
+
+function Backend.validateUpdateProxy(raw)
+    local s = trimStr(raw)
+    if s == "" then
+        return "", nil
+    end
+    local scheme, rest = s:match("^([a-zA-Z][a-zA-Z0-9+.-]*)://(.+)$")
+    scheme = scheme and scheme:lower() or ""
+    if scheme ~= "http" and scheme ~= "https" and scheme ~= "socks5" and scheme ~= "socks5h" then
+        return nil, "代理地址需以 http://、https:// 或 socks5:// 开头"
+    end
+    if not rest or rest == "" or rest:find("%s") then
+        return nil, "代理地址格式无效"
+    end
+    return scheme .. "://" .. rest, nil
+end
+
+local function escapeJsonStr(s)
+    return (tostring(s or "")
+        :gsub("\\", "\\\\")
+        :gsub('"', '\\"')
+        :gsub("\n", "\\n")
+        :gsub("\r", "\\r")
+        :gsub("\t", "\\t"))
+end
+
+function Backend:getUpdateConfig()
+    local path = self.update_config_path or (self.data_dir and (self.data_dir .. "/update.json"))
+    local raw = path and readFile(path) or nil
+    local cfg = { source = "auto", custom_mirror = "", proxy_url = "" }
+    if raw and raw ~= "" then
+        local ok, parsed = safeJsonDecode(raw)
+        if not (ok and type(parsed) == "table" and (parsed.source ~= nil or parsed.custom_mirror ~= nil or parsed.proxy_url ~= nil)) then
+            parsed = {
+                source = raw:match('"source"%s*:%s*"([^"\\]*)"'),
+                custom_mirror = raw:match('"custom_mirror"%s*:%s*"([^"\\]*)"'),
+                proxy_url = raw:match('"proxy_url"%s*:%s*"([^"\\]*)"'),
+            }
+        end
+        if type(parsed.source) == "string" and trimStr(parsed.source) ~= "" then
+            cfg.source = trimStr(parsed.source)
+        end
+        if type(parsed.custom_mirror) == "string" then
+            cfg.custom_mirror = trimStr(parsed.custom_mirror)
+        end
+        if type(parsed.proxy_url) == "string" then
+            cfg.proxy_url = trimStr(parsed.proxy_url)
+        end
+    end
+    local known = false
+    for _, item in ipairs(Backend.UPDATE_SOURCES) do
+        if item.id == cfg.source then
+            known = true
+            break
+        end
+    end
+    if not known then cfg.source = "auto" end
+    if cfg.source == "custom" and cfg.custom_mirror == "" then
+        cfg.source = "auto"
+    end
+    return cfg
+end
+
+function Backend:saveUpdateConfig(cfg)
+    local path = self.update_config_path or (self.data_dir and (self.data_dir .. "/update.json"))
+    if not path then
+        return false, "找不到配置目录"
+    end
+    local clean = {
+        source = trimStr(cfg and cfg.source) ~= "" and trimStr(cfg.source) or "auto",
+        custom_mirror = trimStr(cfg and cfg.custom_mirror),
+        proxy_url = trimStr(cfg and cfg.proxy_url),
+    }
+    local encoded = string.format(
+        '{\n  "source": "%s",\n  "custom_mirror": "%s",\n  "proxy_url": "%s"\n}\n',
+        escapeJsonStr(clean.source),
+        escapeJsonStr(clean.custom_mirror),
+        escapeJsonStr(clean.proxy_url)
+    )
+    return writeFile(path, encoded)
+end
+
+function Backend:updateSourceLabel(cfg)
+    cfg = type(cfg) == "table" and cfg or self:getUpdateConfig()
+    local label = "自动加速"
+    if cfg.source == "custom" and cfg.custom_mirror ~= "" then
+        local host = cfg.custom_mirror:match("^https://([^/]+)") or cfg.custom_mirror
+        label = "自定义 (" .. host .. ")"
+    else
+        for _, item in ipairs(Backend.UPDATE_SOURCES) do
+            if item.id == cfg.source then
+                label = item.short
+                break
+            end
+        end
+    end
+    if trimStr(cfg.proxy_url) ~= "" then
+        label = label .. " + 代理"
+    end
+    return label
 end
 
 -- Never pass a GitHub token on the command line. The updater reads its own

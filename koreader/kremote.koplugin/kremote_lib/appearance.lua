@@ -2,6 +2,7 @@
 local Dialog = require("kremote_lib/ui_dialog")
 local Backend = require("kremote_lib/backend")
 local Theme = require("kremote_lib/ui_theme")
+local UpdateSource = require("kremote_lib/update_source")
 local M = {}
 
 -- IDs select fixed, verified upstream assets in internal/update/font.go.
@@ -180,6 +181,8 @@ local function openPicker(plugin, key, title, default)
         cancel_text="返回", on_cancel=function() M.show(plugin) end }
 end
 
+local openDownloads
+
 local function confirmDownload(plugin, item)
     local function run()
         local trap = require("ui/trapper")
@@ -194,17 +197,28 @@ local function confirmDownload(plugin, item)
             local valid, info = Backend.safeJsonDecode(raw)
             if ok and done and valid and type(info) == "table" and info.font == item.id
                     and not info.error and downloaded(item) then
+                local detail = "如果 KOReader 的书籍字体列表还没有更新，请重启 KOReader。"
+                if type(info.source) == "string" and info.source ~= "" then
+                    detail = "下载线路：" .. info.source .. "\n" .. detail
+                end
                 Dialog.notice{
                     title = "已下载" .. item.label,
                     text = "已保存到 koreader/fonts/。现在可以在「外观」里选择这款字体，当前设置保持不变。",
-                    detail = "如果 KOReader 的书籍字体列表还没有更新，请重启 KOReader。",
+                    detail = detail,
                     ok_text = "打开外观", cancel_text = "关闭", ok_callback = function() M.show(plugin) end,
                 }
             else
                 Dialog.notice{
                     title = "未能下载" .. item.label,
                     text = (type(info) == "table" and info.error) or "未收到有效的字体文件，请检查网络和可用空间。",
-                    ok_text = "重试", cancel_text = "关闭", ok_callback = function() confirmDownload(plugin, item) end,
+                    detail = "当前线路：" .. UpdateSource.label(plugin.backend),
+                    ok_text = "重试", cancel_text = "下载源",
+                    ok_callback = function() confirmDownload(plugin, item) end,
+                    cancel_callback = function()
+                        UpdateSource.show(plugin.backend, {
+                            on_cancel = function() openDownloads(plugin) end,
+                        })
+                    end,
                 }
             end
         end)
@@ -212,13 +226,13 @@ local function confirmDownload(plugin, item)
     Dialog.notice{
         title = "下载" .. item.label .. "？",
         text = string.format("字体和许可文件共约 %s MB。不会自动切换字体。", item.mb),
-        detail = item.source .. " · " .. (item.license or "SIL OFL 1.1") .. "\n保存到 koreader/fonts/，不覆盖同名文件。",
+        detail = item.source .. " · " .. (item.license or "SIL OFL 1.1") .. "\n保存到 koreader/fonts/，不覆盖同名文件。当前线路：" .. UpdateSource.label(plugin.backend),
         ok_text = "下载", cancel_text = "取消", cancel_selected = true,
         ok_callback = function() plugin:ensureWifiReady(run) end,
     }
 end
 
-local function openDownloads(plugin)
+openDownloads = function(plugin)
     local options, cre = {}, engine()
     for _, item in ipairs(catalog) do
         local installed = localFace(cre, item.name)
@@ -229,7 +243,7 @@ local function openDownloads(plugin)
             end,
         }
     end
-    Dialog.show{ title="下载开源字体", subtitle="按需下载到 koreader/fonts/", options=options, per_page=8,
+    Dialog.show{ title="下载开源字体", subtitle="按需下载到 koreader/fonts/ · " .. UpdateSource.label(plugin.backend), options=options, per_page=8,
         cancel_text="返回", on_cancel=function() M.show(plugin) end }
 end
 

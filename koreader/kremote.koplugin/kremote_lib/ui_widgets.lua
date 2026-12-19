@@ -289,11 +289,12 @@ function Widgets.hairline(width, color)
     return line
 end
 
-function Widgets.tap_cell(width, height, callback, id_tag)
+function Widgets.tap_cell(width, height, callback, id_tag, hold_callback)
     local cell = InputContainer:new{
         dimen = Geom:new{ x = 0, y = 0, w = math.max(1, width), h = math.max(1, height) },
         _kremote_id = id_tag,
         _kremote_tap_cb = callback,
+        _kremote_hold_cb = hold_callback,
     }
     function cell:paintTo(bb, x, y)
         self.dimen.x = x
@@ -311,6 +312,18 @@ function Widgets.tap_cell(width, height, callback, id_tag)
             },
         },
     }
+    if hold_callback then
+        cell.ges_events.HoldKRemoteCell = {
+            GestureRange:new{
+                ges = "hold",
+                range = cell.dimen,
+            },
+        }
+        cell.onHoldKRemoteCell = function()
+            hold_callback()
+            return true
+        end
+    end
     cell.onTapKRemoteCell = function()
         if callback then
             callback()
@@ -379,7 +392,7 @@ function Widgets.pill_button(opts)
         and Widgets.eink_hair_frame(frame_opts)
         or FrameContainer:new(frame_opts)
 
-    local cell = Widgets.tap_cell(btn_w, height, opts.callback, opts.id)
+    local cell = Widgets.tap_cell(btn_w, height, opts.callback, opts.id, opts.hold_callback)
     cell[1] = frame
     return cell
 end

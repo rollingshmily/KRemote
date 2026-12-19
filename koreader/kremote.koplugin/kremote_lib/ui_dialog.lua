@@ -714,7 +714,7 @@ function Notice:accept()
 end
 
 function Notice:buttons()
-    local dual = self.ok_callback ~= nil
+    local dual = self.ok_callback ~= nil or self.cancel_callback ~= nil
     local gap = Theme.dp(10)
     local width = dual and math.floor((self.inner - gap) / 2) or self.inner
     local function button(id, text, selected, callback)
@@ -729,17 +729,26 @@ function Notice:buttons()
         function() self:accept() end)
     if not dual then return ok end
     local cancel = button("notice_cancel", self.cancel_text or "取消", self.cancel_selected,
-        function() self:onDismissChoice() end)
+        function()
+            local cb = self.cancel_callback
+            self:onDismissChoice()
+            if cb then cb() end
+        end)
     return HorizontalGroup:new{align = "center", cancel, HorizontalSpan:new{width = gap}, ok}
 end
 
 function Notice:onRemoteKey(btn, gesture)
     if self.closed then return false end
-    if btn == "back" or (btn == "ok" and gesture == "click" and self.cancel_selected) then
+    if btn == "back" then
         return self:onDismissChoice()
+    elseif btn == "ok" and gesture == "click" and self.cancel_selected then
+        local cb = self.cancel_callback
+        self:onDismissChoice()
+        if cb then cb() end
+        return true
     elseif btn == "ok" and gesture == "click" then
         self:accept()
-    elseif (btn == "left" or btn == "right") and self.ok_callback then
+    elseif (btn == "left" or btn == "right") and (self.ok_callback or self.cancel_callback) then
         self.cancel_selected = btn == "left"
         self._actions[1] = self:buttons()
         self:repaintCard()
