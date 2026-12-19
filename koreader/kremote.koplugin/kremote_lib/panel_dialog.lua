@@ -1295,10 +1295,8 @@ function PanelDialog:buildHeroCard(card_w, _, pad_v)
     local hw_info = VoiceTestDialog.describeRemote(st, running)
     local line1
     if running and st.connected then
-        local batt_num = tonumber(st.battery_level)
-        local batt = (batt_num and batt_num >= 0) and (" · 电量 " .. tostring(batt_num) .. "%") or ""
         local dev_label = asString(st.device_name, asString(st.device_address, "G9N9N"))
-        line1 = string.format("● 已连接 · %s · %s%s", dev_label, hw_info.badge, batt)
+        line1 = string.format("● 已连接 · %s", dev_label)
     elseif running then
         line1 = "● 服务运行中 · 等待遥控器唤醒或扫描配对"
     else
@@ -1317,7 +1315,7 @@ function PanelDialog:buildHeroCard(card_w, _, pad_v)
     local last_txt = asString(st.last_transcript)
     if running and st.connected then
         if last_txt ~= "" then
-            line3 = string.format("%s · 最近识别 (%dms): “%s”", hw_info.badge, tonumber(st.last_asr_ms) or 0, last_txt)
+            line3 = string.format("最近识别 (%dms): “%s”", tonumber(st.last_asr_ms) or 0, last_txt)
         else
             line3 = hw_info.capability_line
         end
@@ -1590,11 +1588,17 @@ function PanelDialog:buildDeviceRow(dev, inner_w, row_h)
     local rec = (not dev.paired and dev.is_g9n9n) and "  ★推荐 G9N9N" or ""
     local line1 = string.format("%s %s%s", bullet, dev.name, rec)
     local sub_tag
+    local batt_badge
     if dev.paired then
         if dev.connected then
-            local hw_info = VoiceTestDialog.describeRemote(self.status, self.running)
+            local st = asTable(self.status)
+            local hw_info = VoiceTestDialog.describeRemote(st, self.running)
             local mode_tag = hw_info.hands_free_supported and "支持单点与按住说话"
-                or (asTable(self.status).voice_ready and "仅支持按住说话" or "仅按键无语音")
+                or (st.voice_ready and "仅支持按住说话" or "仅按键无语音")
+            local batt_num = tonumber(st.battery_level)
+            if batt_num and batt_num >= 0 then
+                batt_badge = Widgets.battery_badge(batt_num)
+            end
             sub_tag = string.format("已连接 · %s · %s", hw_info.badge, mode_tag)
         else
             sub_tag = "已配对 · 按遥控器任意键唤醒"
@@ -1604,9 +1608,23 @@ function PanelDialog:buildDeviceRow(dev, inner_w, row_h)
     end
     local line2 = string.format("   %s · %s", dev.address, sub_tag)
 
+    local line1_widget
+    if batt_badge then
+        local badge_w = batt_badge:getSize().w + Theme.dp(6)
+        local title_max_w = math.max(60, left_w - badge_w)
+        line1_widget = HorizontalGroup:new{
+            align = "center",
+            Widgets.label(line1, 14, dev.connected or dev.is_g9n9n, Theme.color.ink, title_max_w),
+            Widgets.hspace(6),
+            batt_badge,
+        }
+    else
+        line1_widget = Widgets.label(line1, 14, dev.connected or dev.is_g9n9n, Theme.color.ink, left_w)
+    end
+
     local text_col = VerticalGroup:new{
         align = "left",
-        Widgets.label(line1, 14, dev.connected or dev.is_g9n9n, Theme.color.ink, left_w),
+        line1_widget,
         Widgets.vspace(2),
         Widgets.label(line2, 11, false, Theme.color.muted, left_w),
     }

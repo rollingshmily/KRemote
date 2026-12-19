@@ -167,7 +167,8 @@ func TestPublicMirrorFailoverAndStaticManifest(t *testing.T) {
 			return &http.Response{StatusCode: 403, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(`{"message":"API rate limit exceeded"}`)), Request: req}
 		case u == "https://gh-proxy.org/"+githubWeb+"/releases/latest/download/latest.json":
 			return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(manifest)), Request: req}
-		case u == githubWeb+"/releases/download/v0.6.10/Kindle_KRemote_KOReader_v0.6.10.zip.sha256":
+		case u == "https://gh.monlor.com/"+githubWeb+"/releases/download/v0.6.10/Kindle_KRemote_KOReader_v0.6.10.zip.sha256",
+			u == githubWeb+"/releases/download/v0.6.10/Kindle_KRemote_KOReader_v0.6.10.zip.sha256":
 			// Independent cross-origin verifier succeeds with matching digest.
 			return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(shaText)), Request: req}
 		case u == "https://gh-proxy.org/"+githubWeb+"/releases/download/v0.6.10/Kindle_KRemote_KOReader_v0.6.10.zip":
@@ -219,6 +220,7 @@ func TestStaticSHA256AndChangelogFallback(t *testing.T) {
 		case "https://gh.monlor.com/" + githubRaw + "/main/koreader/kremote.koplugin/_meta.lua":
 			return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(`return { name = "kremote", version = "0.6.10" }`)), Request: req}
 		case "https://gh.monlor.com/" + githubWeb + "/releases/download/v0.6.10/Kindle_KRemote_KOReader_v0.6.10.zip.sha256",
+			"https://gh-proxy.org/" + githubWeb + "/releases/download/v0.6.10/Kindle_KRemote_KOReader_v0.6.10.zip.sha256",
 			githubWeb + "/releases/download/v0.6.10/Kindle_KRemote_KOReader_v0.6.10.zip.sha256":
 			return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(digest + "  Kindle_KRemote_KOReader_v0.6.10.zip\n")), Request: req}
 		case "https://gh.monlor.com/" + githubRaw + "/v0.6.10/CHANGELOG.md":
@@ -251,7 +253,8 @@ func TestCrossOriginDigestMismatchAborts(t *testing.T) {
 		switch req.URL.String() {
 		case "https://gh-proxy.org/" + api + "/latest":
 			return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(fakeBody)), Request: req}
-		case githubWeb + "/releases/download/v0.6.10/Kindle_KRemote_KOReader_v0.6.10.zip.sha256":
+		case "https://gh.monlor.com/" + githubWeb + "/releases/download/v0.6.10/Kindle_KRemote_KOReader_v0.6.10.zip.sha256",
+			githubWeb + "/releases/download/v0.6.10/Kindle_KRemote_KOReader_v0.6.10.zip.sha256":
 			return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(realDigest + "  Kindle_KRemote_KOReader_v0.6.10.zip\n")), Request: req}
 		default:
 			t.Fatalf("unexpected URL: %s", req.URL)

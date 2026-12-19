@@ -289,7 +289,9 @@ func downloadPublicWithMirrors(client *http.Client, mirrors []Mirror, data, targ
 		if !ok {
 			continue
 		}
-		b, _, err := fetchBytes(ctx, client, dlURL, "application/octet-stream", "", maxZip)
+		dlCtx, cancel := context.WithTimeout(ctx, 25*time.Second)
+		b, _, err := fetchBytes(dlCtx, client, dlURL, "application/octet-stream", "", maxZip)
+		cancel()
 		if err != nil && m.Prefix == "" {
 			// Official direct fallback via REST API asset endpoint if browser URL failed.
 			if res, apiErr := runDirectAPI(client, "download", "v0.0.0", data, target, digest, ""); apiErr == nil {

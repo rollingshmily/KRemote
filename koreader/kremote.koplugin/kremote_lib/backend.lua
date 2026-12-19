@@ -23,7 +23,7 @@ local worker_ok, Worker = pcall(require, "kremote_lib/reading_worker")
 local Backend = {}
 Backend.__index = Backend
 
-Backend.VERSION = "v1.0.6"
+Backend.VERSION = "v1.0.7"
 Backend.API_BASE = "http://127.0.0.1:8765"
 Backend.DEFAULT_PID_FILE = "/tmp/kremote_run/kremote.pid"
 
@@ -269,12 +269,11 @@ end
 
 Backend.UPDATE_SOURCES = {
     { id = "auto", label = "自动加速（推荐 · 多镜像智能回退）", short = "自动加速" },
-    { id = "edgeone", label = "EdgeOne 国内加速 (edgeone.gh-proxy.org)", short = "EdgeOne 加速" },
     { id = "ghproxy_org", label = "GHProxy 主线加速 (gh-proxy.org)", short = "GHProxy 主线" },
     { id = "hk_ghproxy", label = "GHProxy 香港加速 (hk.gh-proxy.org)", short = "GHProxy 香港" },
-    { id = "ghproxy_com", label = "GHProxy 备用加速 (gh-proxy.com)", short = "GHProxy 备用" },
     { id = "monlor", label = "Monlor 镜像加速 (gh.monlor.com)", short = "Monlor 镜像" },
-    { id = "wget_la", label = "Wget.la 镜像加速 (wget.la)", short = "Wget.la 镜像" },
+    { id = "edgeone", label = "EdgeOne 国内加速 (edgeone.gh-proxy.org)", short = "EdgeOne 加速" },
+    { id = "ghproxy_com", label = "GHProxy 备用加速 (gh-proxy.com)", short = "GHProxy 备用" },
     { id = "custom", label = "自定义 HTTPS 加速站…", short = "自定义加速" },
     { id = "direct", label = "仅 GitHub 官方直连", short = "官方直连" },
 }

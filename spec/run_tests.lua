@@ -5415,9 +5415,9 @@ end)()
     cells.check_update:onHoldKRemoteCell()
     check(top().title == "更新与字体下载源", "long-press check_update opens update source picker")
     check_eq(#top().options, #Backend.UPDATE_SOURCES, "update source picker hides network proxy option when kproxy is not installed")
-    top():activateOption(2) -- EdgeOne 国内加速
-    check_eq(real_be:getUpdateConfig().source, "edgeone", "persisted selected mirror to update.json")
-    check_eq(real_be:updateSourceLabel(), "EdgeOne 加速", "updated short label for selected mirror")
+    top():activateOption(2) -- GHProxy 主线加速
+    check_eq(real_be:getUpdateConfig().source, "ghproxy_org", "persisted selected mirror to update.json")
+    check_eq(real_be:updateSourceLabel(), "GHProxy 主线", "updated short label for selected mirror")
 
     real_be:saveUpdateConfig({ source = "direct", custom_mirror = "", proxy_url = "http://127.0.0.1:7890" })
     check_eq(real_be:updateSourceLabel(), "官方直连", "proxy tag hidden in label when kproxy is not installed")

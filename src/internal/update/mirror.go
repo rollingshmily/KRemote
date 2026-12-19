@@ -49,12 +49,11 @@ var DirectMirror = Mirror{
 // BuiltinMirrors lists verified HTTPS mirrors supporting raw files, releases,
 // 302 asset redirects and HTTP 206 byte-range requests without HTML interstitials.
 var BuiltinMirrors = []Mirror{
-	{ID: "edgeone", Name: "EdgeOne 国内加速", Prefix: "https://edgeone.gh-proxy.org/", WithAPI: true},
 	{ID: "ghproxy_org", Name: "GHProxy 主线加速", Prefix: "https://gh-proxy.org/", WithAPI: true},
 	{ID: "hk_ghproxy", Name: "GHProxy 香港加速", Prefix: "https://hk.gh-proxy.org/", WithAPI: true},
-	{ID: "ghproxy_com", Name: "GHProxy 备用加速", Prefix: "https://gh-proxy.com/", WithAPI: true},
 	{ID: "monlor", Name: "Monlor 镜像加速", Prefix: "https://gh.monlor.com/", WithAPI: false},
-	{ID: "wget_la", Name: "Wget.la 镜像加速", Prefix: "https://wget.la/", WithAPI: false},
+	{ID: "edgeone", Name: "EdgeOne 国内加速", Prefix: "https://edgeone.gh-proxy.org/", WithAPI: true},
+	{ID: "ghproxy_com", Name: "GHProxy 备用加速", Prefix: "https://gh-proxy.com/", WithAPI: true},
 }
 
 var debianMirrors = []string{
@@ -522,9 +521,9 @@ func verifyDigestCrossOrigin(parent context.Context, client *http.Client, chosen
 	zipName := "Kindle_KRemote_KOReader_" + verTag + ".zip"
 	rawSHAURL := githubWeb + "/releases/download/" + verTag + "/" + zipName + ".sha256"
 
-	// Order independent verifiers: official GitHub first, then distinct operator domains.
+	// Order independent verifiers: distinct domestic operator domains first so mainland
+	// users do not stall 3.5s waiting for github.com to time out, then official GitHub.
 	var verifiers []Mirror
-	verifiers = append(verifiers, DirectMirror)
 	for _, cand := range pool {
 		if cand.Prefix != "" && mirrorDomainGroup(cand) != chosenGroup {
 			verifiers = append(verifiers, cand)
@@ -544,6 +543,7 @@ func verifyDigestCrossOrigin(parent context.Context, client *http.Client, chosen
 			}
 		}
 	}
+	verifiers = append(verifiers, DirectMirror)
 
 	tried := 0
 	for _, v := range verifiers {

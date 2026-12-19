@@ -84,6 +84,46 @@ function Widgets.vspace(dp_val)
     return VerticalSpan:new{ width = Theme.dp(dp_val) }
 end
 
+function Widgets.battery_badge(level)
+    local pct = math.floor(tonumber(level) or 0)
+    if pct < 0 then pct = 0 elseif pct > 100 then pct = 100 end
+    local num_widget = Widgets.label(tostring(pct), 11, true, Theme.color.ink)
+    local num_sz = num_widget:getSize()
+    local body_w = math.max(Theme.dp(26), num_sz.w + Theme.dp(8))
+    local body_h = math.max(Theme.dp(15), num_sz.h + Theme.dp(2))
+    local body = FrameContainer:new{
+        bordersize = math.max(1, Theme.dp(1.5)),
+        radius = Theme.dp(4),
+        padding = 0,
+        margin = 0,
+        color = Theme.color.ink,
+        background = Theme.color.paper,
+        CenterContainer:new{
+            dimen = Geom:new{ w = body_w, h = body_h },
+            num_widget,
+        },
+    }
+    local nub_w = math.max(2, Theme.dp(2.5))
+    local nub_h = math.max(6, math.floor(body_h * 0.45))
+    local nub = FrameContainer:new{
+        bordersize = 0,
+        radius = math.max(1, Theme.dp(1)),
+        padding = 0,
+        margin = 0,
+        background = Theme.color.ink,
+        CenterContainer:new{
+            dimen = Geom:new{ w = nub_w, h = nub_h },
+            HorizontalSpan:new{ width = nub_w },
+        },
+    }
+    return HorizontalGroup:new{
+        align = "center",
+        body,
+        HorizontalSpan:new{ width = math.max(1, Theme.dp(1)) },
+        nub,
+    }
+end
+
 -- Guard Color cdata comparisons: in LuaJIT `cdata == nil` invokes __eq and crashes.
 local function colors_equal(a, b)
     if not a or not b then
