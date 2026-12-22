@@ -44,6 +44,8 @@ local NOT_FOCUS = (FocusManager and FocusManager.NOT_FOCUS) or 2
 
 -- 弱表记录 TouchMenu 实例是否已通过方向键点亮原生焦点
 local tm_focused_hosts = setmetatable({}, { __mode = "k" })
+-- 弱表记录 TouchMenu 顶栏停驻在纯动作图标（如返回书架 filemanager）上的高亮控件，按 OK 才触发动作
+local tm_parked_tab_hosts = setmetatable({}, { __mode = "k" })
 
 -- 极细透明小圆环指针状态
 local ptr = {
@@ -70,6 +72,7 @@ local collectTargets
 local pickInitialTargetIndex
 local resolveBottomBarMeta
 local isInstantSwitchBottomAction
+local ensurePaintHook
 
 local function getNow()
     if time_mod and type(time_mod.now) == "function" then
@@ -171,7 +174,20 @@ local function extractTouchMenu(w)
     return nil
 end
 
+local function clearParkedTouchMenuTab(top, tm)
+    if not top or not tm_parked_tab_hosts[top] then
+        return
+    end
+    local prev_icon = tm_parked_tab_hosts[top]
+    tm_parked_tab_hosts[top] = nil
+    local dirty_rect = (tm and tm.bar and tm.bar.dimen) or (type(prev_icon) == "table" and prev_icon.dimen) or nil
+    if isWidgetInStack(top) then
+        UIManager:setDirty((tm and tm.show_parent) or top, "ui", dirty_rect)
+    end
+end
+
 local function closeTouchMenuSafely(container, tm)
+    clearParkedTouchMenuTab(container, tm)
     M.clearPointer()
     if tm then
         tm_focused_hosts[tm] = nil
@@ -327,9 +343,45 @@ local function scheduleTouchMenuRefocus(top, tm, prefer_last)
     end
 end
 
+-- 判断 TouchMenu 顶栏第 idx 项是否为“无子菜单面板、点击即执行外部动作/关闭菜单”的纯动作图标
+-- （典型如 ReaderMenu 顶栏的 filemanager 返回文件浏览器图标：#tab == 0 且带 callback 直接关闭当前书籍）。
+-- 左右切 Tab 路过此类图标时仅高亮停驻而不自动触发 callback，避免误退出书籍或阻断前往最右侧三道杠主菜单。
+local function isActionOnlyTouchMenuTab(tm, idx)
+    local tabs = tm and tm.tab_item_table
+    local tab = type(tabs) == "table" and tabs[idx] or nil
+    if type(tab) ~= "table" or type(tab.callback) ~= "function" then
+        return false
+    end
+    if #tab > 0 or tab.panel ~= nil or tab._sui_qs_panel then
+        return false
+    end
+    if type(tab.sub_item_table) == "table" or type(tab.sub_item_table_func) == "function" then
+        return false
+    end
+    return true
+end
+
+local function parkTouchMenuActionTab(top, tm, nx)
+    focusTouchMenuTabBar(tm, nx)
+    local icons = (tm.bar and type(tm.bar.icon_widgets) == "table" and tm.bar.icon_widgets)
+        or (type(tm.layout) == "table" and type(tm.layout[1]) == "table" and tm.layout[1])
+    local icon = type(icons) == "table" and icons[nx] or nil
+    if top and type(icon) == "table" then
+        ensurePaintHook(top)
+        tm_parked_tab_hosts[top] = icon
+        local dirty_rect = (tm.bar and tm.bar.dimen) or icon.dimen
+        UIManager:setDirty(tm.show_parent or top, "ui", dirty_rect)
+        if UIManager.forceRePaint then UIManager:forceRePaint() end
+    else
+        tm_parked_tab_hosts[top] = nil
+    end
+    return true
+end
+
 -- Activate once, keep keyboard focus on the new icon and refresh the menu
 -- body in the same frame. A shorter tab also exposes some of the window below.
 local function activateTouchMenuTab(top, tm, nx)
+    clearParkedTouchMenuTab(top, tm)
     local old = tm.dimen and Geom:new{ x=tm.dimen.x, y=tm.dimen.y, w=tm.dimen.w, h=tm.dimen.h }
     unfocusTouchMenuSubItem(tm)
     local icon = tm.bar and tm.bar.icon_widgets and tm.bar.icon_widgets[nx]
@@ -380,8 +432,10 @@ local function handleTouchMenuKey(top, tm, btn, gesture)
             return true
         end
         if in_submenu_list then
+            clearParkedTouchMenuTab(top, tm)
             return focusTouchMenuTabBar(tm, tonumber(tm.cur_tab) or sel_x)
         end
+        clearParkedTouchMenuTab(top, tm)
         tm_focused_hosts[tm] = nil
         return false
     end
@@ -469,8 +523,9 @@ local function handleTouchMenuKey(top, tm, btn, gesture)
     end
 
     if btn == "down" then
-        -- 从顶栏（含刚呼出未聚焦）按 ↓：明确进入下方子菜单第 1 项
+        -- 从顶栏（含刚呼出未聚焦或停驻在动作图标上）按 ↓：明确进入下方当前可见子菜单第 1 项
         if not in_submenu_list then
+            clearParkedTouchMenuTab(top, tm)
             return focusTouchMenuFirstItem(tm, false)
         end
         if sel_y < row_cnt then
@@ -492,6 +547,10 @@ local function handleTouchMenuKey(top, tm, btn, gesture)
     if btn == "up" then
         -- 刚呼出未聚焦或已在顶栏：聚焦并稳留在顶部一级图标栏（绝不反直觉跳去底部）
         if not in_submenu_list then
+            if is_focused and sel_y == 1 and sel_x ~= cur_tab and isActionOnlyTouchMenuTab(tm, sel_x) then
+                return parkTouchMenuActionTab(top, tm, sel_x)
+            end
+            clearParkedTouchMenuTab(top, tm)
             return focusTouchMenuTabBar(tm, cur_tab)
         end
         if sel_y > 2 then
@@ -526,12 +585,19 @@ local function handleTouchMenuKey(top, tm, btn, gesture)
                 local cur_x = (is_focused and sel_y == 1) and sel_x or cur_tab
                 local nx = ((cur_x - 1 + dx + n_tabs) % n_tabs) + 1
                 if nx <= tab_cnt then
-                    activateTouchMenuTab(top, tm, nx)
+                    if isActionOnlyTouchMenuTab(tm, nx) then
+                        parkTouchMenuActionTab(top, tm, nx)
+                    else
+                        clearParkedTouchMenuTab(top, tm)
+                        activateTouchMenuTab(top, tm, nx)
+                    end
                 else
+                    clearParkedTouchMenuTab(top, tm)
                     focusTouchMenuTabBar(tm, nx)
                 end
                 return true
             end
+            clearParkedTouchMenuTab(top, tm)
             return focusTouchMenuTabBar(tm, cur_tab)
         end
 
@@ -786,7 +852,7 @@ local function isPointOutsideHost(host, px, py)
     return px < hd.x or px > (hd.x + hd.w) or py < hd.y or py > (hd.y + hd.h)
 end
 
-local function ensurePaintHook(host)
+ensurePaintHook = function(host)
     if type(host) ~= "table" then
         return
     end
@@ -847,6 +913,10 @@ local function ensurePaintHook(host)
             if ptr.host == self_host and ptr.target then
                 if show_target_numbers and getTopNonToast() == self_host then paintTargetNumbers(bb, self_host) end
                 paintPointerVisual(bb, ptr.target)
+            end
+            local parked_icon = tm_parked_tab_hosts[self_host]
+            if parked_icon and type(parked_icon.dimen) == "table" then
+                paintTabHighlight(bb, parked_icon.dimen)
             end
         end)
         if not ok_hook and logger and type(logger.err) == "function" then

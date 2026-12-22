@@ -35,6 +35,60 @@ local recording_toast
 local pending_buffers = {}
 local pending_count = 0
 
+local KINDLE_T1_RESET_INTERVAL_S = 15
+local last_kindle_t1_reset_at = -1e9
+local clock_fn
+
+local function nowMonotonicSeconds()
+    if type(clock_fn) == "function" then
+        return clock_fn()
+    end
+    if ok_sock and type(socket) == "table" and type(socket.gettime) == "function" then
+        local ok, t = pcall(socket.gettime)
+        if ok and type(t) == "number" then
+            return t
+        end
+    end
+    return os.time()
+end
+
+-- Remote buttons and voice arrive over localhost HTTP rather than /dev/input/event*,
+-- so Kindle's stock powerd never sees touchscreen evdev activity. When powerd reports
+-- isCharging=1 (while plugged in, or when PW6 sticks isCharging=1 on battery),
+-- KOReader's AutoSuspend skips its 4-minute t1 reset task and powerd forcibly enters
+-- screensaver after 10 minutes of remote-only use. Event-driven throttled t1 resets
+-- keep Kindle awake during active remote interaction without any background timer loop.
+local function keepKindleAwakeOnRemoteActivity()
+    local ok_dev, Device = pcall(require, "device")
+    if not ok_dev or type(Device) ~= "table" or type(Device.isKindle) ~= "function" or not Device:isKindle() then
+        return false
+    end
+    local ok_ps, PluginShare = pcall(require, "pluginshare")
+    if ok_ps and type(PluginShare) == "table" and PluginShare.keepalive then
+        return false
+    end
+    local now = nowMonotonicSeconds()
+    if (now - last_kindle_t1_reset_at) < KINDLE_T1_RESET_INTERVAL_S then
+        return false
+    end
+    if type(Device.getPowerDevice) ~= "function" then
+        return false
+    end
+    local ok_pd, powerd = pcall(Device.getPowerDevice, Device)
+    if not ok_pd or type(powerd) ~= "table" or type(powerd.resetT1Timeout) ~= "function" then
+        return false
+    end
+    if type(powerd.getPowerdState) == "function" then
+        local ok_st, st = pcall(powerd.getPowerdState, powerd)
+        if ok_st and (st == "screenSaver" or st == "suspended") then
+            return false
+        end
+    end
+    last_kindle_t1_reset_at = now
+    pcall(powerd.resetT1Timeout, powerd)
+    return true
+end
+
 local function clearPending(client)
     if client and pending_buffers[client] ~= nil then
         pending_buffers[client] = nil
@@ -650,9 +704,11 @@ local function handleParsedHTTP(header_part, raw_body, client)
             if n == 2 and args[1] == "GotoViewRel" and type(args[2]) == "number" and not shouldInterceptModalOrCursor() then
                 -- Coalesce rapid page turns into ONE render: pressing Down 5x quickly
                 -- turns 5 pages with a single e-ink refresh instead of 5 stacked full renders.
+                keepKindleAwakeOnRemoteActivity()
                 M.queuePageTurn(args[2])
                 code, body = "200 OK", "OK"
             elseif n >= 1 and type(args[1]) == "string" then
+                keepKindleAwakeOnRemoteActivity()
                 UIManager:nextTick(function()
                     local ok, err = pcall(function()
                         closeNotifications()
@@ -672,6 +728,9 @@ local function handleParsedHTTP(header_part, raw_body, client)
         local clean_path = path:match("^([^?]+)") or path
         local payload = decodeJSON(raw_body)
         if clean_path == "/koreader/voice/state" and payload then
+            if payload.state == "preparing" or payload.state == "recording" or payload.state == "recognizing" then
+                keepKindleAwakeOnRemoteActivity()
+            end
             UIManager:nextTick(function()
                 local ok, err = pcall(function()
                     local st = payload.state
@@ -718,6 +777,7 @@ local function handleParsedHTTP(header_part, raw_body, client)
             end)
             code, body = "200 OK", "OK"
         elseif clean_path == "/koreader/voice/text" and payload and type(payload.text) == "string" then
+            keepKindleAwakeOnRemoteActivity()
             UIManager:nextTick(function()
                 local ok, err = pcall(function()
                     recognizing_reader = nil
@@ -758,6 +818,7 @@ local function handleParsedHTTP(header_part, raw_body, client)
             end)
             code, body = "200 OK", "OK"
         elseif clean_path == "/koreader/dispatcher" and payload and type(payload.spec) == "string" then
+            keepKindleAwakeOnRemoteActivity()
             local btn, gesture = parseKeySlot(payload.key)
             UIManager:nextTick(function()
                 pcall(function()
@@ -774,6 +835,7 @@ local function handleParsedHTTP(header_part, raw_body, client)
             end)
             code, body = "200 OK", "OK"
         elseif clean_path == "/koreader/ai/event" and payload then
+            keepKindleAwakeOnRemoteActivity()
             UIManager:nextTick(function()
                 pcall(function()
                     AIChat.onDaemonEvent(payload)
@@ -1011,6 +1073,7 @@ function M.start(prefs_callback)
     if server then
         return true
     end
+    last_kindle_t1_reset_at = -1e9
 
     if ok_sock and type(socket) == "table" and type(socket.bind) == "function"
             and UIManager.event_hook and UIManager.handleInputEvent then
@@ -1049,6 +1112,7 @@ function M.stop()
     pending_buffers = {}
     pending_count = 0
     pending_page_delta = 0
+    last_kindle_t1_reset_at = -1e9
     if not server then
         return
     end
@@ -1063,6 +1127,11 @@ end
 
 function M.isRunning()
     return server ~= nil
+end
+
+function M._setClockForTest(fn)
+    clock_fn = fn
+    last_kindle_t1_reset_at = -1e9
 end
 
 return M

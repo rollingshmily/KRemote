@@ -5507,6 +5507,194 @@ end)()
     os.execute("rm -rf '" .. tmp_dir .. "'")
 end)()
 
+-- ---------------------------------------------------------------------------
+-- 回归验证 1：ReaderMenu 顶部菜单纯动作图标（filemanager 返回书架）横向不误触发退出，可安全跨越直达最右侧三道杠（main）
+-- ---------------------------------------------------------------------------
+;(function()
+    local UINav = require("kremote_lib/ui_nav")
+    local Geom = require("ui/geometry")
+    local reader_inst = (package.loaded["apps/reader/readerui"] and package.loaded["apps/reader/readerui"].instance) or {}
+    local exited_book = 0
+    local switched_tabs = {}
+    local painted_borders = 0
+    local item_search = { id = "search_item", onTapSelect = function() return true end }
+    local item_main = { id = "main_item", onTapSelect = function() return true end }
+    local icon_qs = { id = "icon_qs", dimen = Geom:new{ x = 0, y = 0, w = 80, h = 64 } }
+    local icon_search = { id = "icon_search", dimen = Geom:new{ x = 80, y = 0, w = 80, h = 64 } }
+    local icon_fm = { id = "icon_fm", dimen = Geom:new{ x = 160, y = 0, w = 80, h = 64 } }
+    local icon_main = { id = "icon_main", dimen = Geom:new{ x = 240, y = 0, w = 80, h = 64 } }
+
+    local reader_tm
+    reader_tm = {
+        cur_tab = 4, -- 上次停在最右侧三道杠 main
+        page = 1,
+        page_num = 1,
+        selected = { x = 4, y = 1 },
+        dimen = Geom:new{ x = 0, y = 0, w = 1072, h = 520 },
+        bar = {
+            dimen = Geom:new{ x = 0, y = 0, w = 1072, h = 64 },
+            icon_widgets = { icon_qs, icon_search, icon_fm, icon_main },
+        },
+        tab_item_table = {
+            { icon = "quicksettings", remember = false, panel = function() return {} end },
+            { icon = "appbar.search", item_search },
+            {
+                icon = "appbar.filebrowser",
+                remember = false,
+                callback = function()
+                    exited_book = exited_book + 1
+                    UIManager_obj._window_stack = { { widget = reader_inst } }
+                end,
+            },
+            { icon = "appbar.menu", item_main },
+        },
+        item_table_stack = {},
+        layout = {
+            { icon_qs, icon_search, icon_fm, icon_main },
+            { [4] = item_main },
+        },
+        moveFocusTo = function(self, x, y)
+            self.selected = { x = x, y = y }
+            return true
+        end,
+        switchMenuTab = function(self, next_tab)
+            table.insert(switched_tabs, next_tab)
+            local tab = self.tab_item_table[next_tab]
+            if tab and tab.callback then
+                tab.callback()
+                return
+            end
+            self.cur_tab = next_tab
+            self.item_table = tab
+            if tab and tab.panel then
+                self.layout = { self.bar.icon_widgets }
+            else
+                self.layout = {
+                    self.bar.icon_widgets,
+                    { [next_tab] = tab[1] },
+                }
+            end
+            self.selected = { x = next_tab, y = 1 }
+        end,
+        backToUpperMenu = function() end,
+        closeMenu = function()
+            UIManager_obj._window_stack = { { widget = reader_inst } }
+        end,
+    }
+    for idx, ic in ipairs(reader_tm.bar.icon_widgets) do
+        ic.callback = function() reader_tm:switchMenuTab(idx) end
+    end
+
+    local container = { reader_tm, paintTo = function() end }
+    local test_bb = {
+        darkenRect = function() end,
+        paintBorder = function() painted_borders = painted_borders + 1 end,
+    }
+
+    -- 场景 A：刚唤出顶部菜单（停在最右侧 [4] 三道杠 main，尚未按过方向键），按 ← 向左切标签：
+    -- 焦点必须安全停驻在 [3] filemanager 图标并绘制浅色高亮，绝不能直接触发关书退出！
+    UIManager_obj._window_stack = { { widget = reader_inst }, { widget = container } }
+    check(UINav.handleRemoteKey(container, "left", "click") == true, "TouchMenu Left from rightmost main tab handled")
+    check_eq(exited_book, 0, "Left onto action-only filemanager tab MUST NOT exit book automatically")
+    check_eq(reader_tm.selected.x, 3, "Focus parked on filemanager icon (x=3)")
+    check_eq(reader_tm.cur_tab, 4, "Underlying visible menu body remains on main tab while parked on action icon")
+    container:paintTo(test_bb, 0, 0)
+    check(painted_borders >= 1, "Parked action-only tab renders subtle tab highlight border")
+
+    -- 继续按 ←：从 [3] filemanager 丝滑跨过切到 [2] search
+    check(UINav.handleRemoteKey(container, "left", "click") == true, "Second Left crosses filemanager to search tab")
+    check_eq(exited_book, 0, "Crossing filemanager leftward does not exit book")
+    check_eq(reader_tm.cur_tab, 2, "Switched cleanly to search tab (2)")
+    painted_borders = 0
+    container:paintTo(test_bb, 0, 0)
+    check_eq(painted_borders, 0, "Parked tab highlight cleared once switched to normal tab")
+
+    -- 场景 B：从 [2] search 按 → 向右前往最右侧 [4] 三道杠 main：
+    -- 第 1 下 → 停驻在 [3] filemanager（不退书），第 2 下 → 稳稳抵达并打开 [4] 三道杠 main！
+    check(UINav.handleRemoteKey(container, "right", "click") == true, "Right from search parks on filemanager")
+    check_eq(exited_book, 0, "Right onto filemanager does not exit book")
+    check_eq(reader_tm.selected.x, 3, "Focus parked on filemanager (3) on rightward traversal")
+    check(UINav.handleRemoteKey(container, "right", "click") == true, "Second Right reaches rightmost three-bar main menu")
+    check_eq(exited_book, 0, "Reaching rightmost three-bar menu never exits book")
+    check_eq(reader_tm.cur_tab, 4, "Successfully opened rightmost three-bar main menu (4)")
+
+    -- 场景 C：停在 [3] filemanager 时按 ↓ 进入当前可见子菜单列表；退回顶栏再停到 [3] 按 OK 才真正执行退出书籍返回书架
+    check(UINav.handleRemoteKey(container, "left", "click") == true, "Park on filemanager again")
+    check(UINav.handleRemoteKey(container, "down", "click") == true, "Down from parked action icon enters visible submenu list")
+    check_eq(reader_tm.selected.y, 2, "Entered row 2 of currently open main tab")
+    check(UINav.handleRemoteKey(container, "up", "click") == true, "Up returns to top tab bar")
+    check(UINav.handleRemoteKey(container, "left", "click") == true, "Park on filemanager for explicit OK")
+    check_eq(exited_book, 0, "Still has not exited before explicit OK")
+    check(UINav.handleRemoteKey(container, "ok", "click") == true, "Explicit OK on filemanager icon executes callback")
+    check_eq(exited_book, 1, "Explicit OK on filemanager exited book to file browser exactly once")
+end)()
+
+-- ---------------------------------------------------------------------------
+-- 回归验证 2：Kindle 遥控操作防 10 分钟原生 powerd 锁屏保活（事件驱动 + 15s 节流 + 避开 bt/state 与 KeepAlive）
+-- ---------------------------------------------------------------------------
+;(function()
+    local EventServer = require("kremote_lib/event_server")
+    local Device_mod = require("device")
+    local fake_now = 1000
+    local t1_resets = 0
+    local powerd_state = "active"
+    local orig_is_kindle = Device_mod.isKindle
+    local orig_get_powerd = Device_mod.getPowerDevice
+    local orig_ps = package.loaded["pluginshare"]
+
+    local mock_powerd = {
+        resetT1Timeout = function() t1_resets = t1_resets + 1 end,
+        getPowerdState = function() return powerd_state end,
+    }
+    Device_mod.isKindle = function() return true end
+    Device_mod.getPowerDevice = function() return mock_powerd end
+    package.loaded["pluginshare"] = { keepalive = false }
+
+    EventServer.stop()
+    EventServer.start(function() return { no_input_mode = "ai_chat", voice_commands = true } end)
+    EventServer._setClockForTest(function() return fake_now end)
+    local cb = tcp_servers[#tcp_servers].receiveCallback
+    local dummy_client = { send = function() end, close = function() end }
+    UIManager_obj._window_stack = {}
+
+    -- 1) 后台蓝牙连接状态推送绝不喂 t1（保证放下遥控器后能正常休眠）
+    local bt_body = '{"connected":true,"address":"47:54:51:4C:B0:77","name":"Chromecast Remote"}'
+    cb("POST /koreader/bt/state HTTP/1.0\r\nContent-Length: " .. #bt_body .. "\r\n\r\n" .. bt_body, dummy_client)
+    check_eq(t1_resets, 0, "Background BT state push must NOT reset Kindle t1 sleep timer")
+
+    -- 2) 遥控翻页立即喂一次 Kindle powerd:resetT1Timeout()（即使 PW6 isCharging 滞留为 1 也不再 10 分钟黑屏）
+    cb("GET /koreader/event/GotoViewRel/1?key=right%3Aclick HTTP/1.0\r\n\r\n", dummy_client)
+    check_eq(t1_resets, 1, "Remote page turn resets Kindle t1 sleep timer immediately")
+
+    -- 3) 15 秒内高频按键严格节流，不重复刷 LIPC
+    fake_now = 1008
+    cb("GET /koreader/event/GotoViewRel/1?key=right%3Aclick HTTP/1.0\r\n\r\n", dummy_client)
+    check_eq(t1_resets, 1, "Rapid remote keys within 15s are throttled to avoid LIPC spam")
+
+    -- 4) 超过 15 秒后继续语音/按键/AI 流式回答，再次重置 t1
+    fake_now = 1016
+    local rec_body = '{"state":"recording","message":"正在录音…"}'
+    cb("POST /koreader/voice/state HTTP/1.0\r\nContent-Length: " .. #rec_body .. "\r\n\r\n" .. rec_body, dummy_client)
+    check_eq(t1_resets, 2, "Voice recording after 15s interval resets Kindle t1 timer again")
+
+    -- 5) 开启 KeepAlive 或已处于 screenSaver 时严格跳过，避免与 powerd 状态冲突
+    fake_now = 1040
+    package.loaded["pluginshare"].keepalive = true
+    cb("GET /koreader/event/ShowMenu?key=ok%3Aclick HTTP/1.0\r\n\r\n", dummy_client)
+    check_eq(t1_resets, 2, "Skips t1 reset when KeepAlive plugin is active")
+
+    package.loaded["pluginshare"].keepalive = false
+    powerd_state = "screenSaver"
+    cb("GET /koreader/event/ShowMenu?key=ok%3Aclick HTTP/1.0\r\n\r\n", dummy_client)
+    check_eq(t1_resets, 2, "Skips t1 reset when Kindle powerd is already in screenSaver")
+
+    EventServer._setClockForTest(nil)
+    Device_mod.isKindle = orig_is_kindle
+    Device_mod.getPowerDevice = orig_get_powerd
+    package.loaded["pluginshare"] = orig_ps
+    run_scheduled()
+end)()
+
 UIManager_obj._window_stack = {}
 
 print(string.format("All %d Lua UI & layout assertions passed!", passed))
